@@ -118,6 +118,10 @@ build/tree-sitter/build.sh       # the parsers, needs Zig: only to change their 
 reader came first and has its own. A reader for another language translates syntax
 to the nodes that are described there: see `lesart.go` for a short one.
 
+[dev/demo/python.clj](dev/demo/python.clj) is an interpreter for a subset of
+Python in one file, as an example of what else the syntax is good for:
+`clojure -M:demo dev/demo/programs/language.py`.
+
 ## License
 
 Copyright © 2026 Christian Weilbach and contributors. Apache License 2.0. The

@@ -1,0 +1,40 @@
+3 -4 -2 2 3.5 1024 0.5 1267650600228229401496703205376 2.0
+1255 1e+16 1.5e-07 0.30000000000000004 100.0 -0.0 11 1180591620717411303424 2
+9223372036854775808 16 2 3.14 3 (-4, 1)
+True False True True True True True True
+297 1.5 -3 12! False True 4.0 2
+   'Ada'|Ada   |  Ada  |1,234,567.89|00042|25.6%|ff|{}|amount=1234567.891
+       Ada it's tab	new\n raw\n é ab two
+lines
+['a', 'b', '', 'c'] ['x', 'y'] 1-2 olleH ell ababab Hello World
+ABC x ab a+b 2 2 "it's" ['q\'"']
+[30, 1, 2, 5, 4] True 4 [1, 2] [30, 2, 4] [1, 2, 4, 5, 30] [30, 5, 4, 2, 1] 5 42 1 30
+30 [1, 2, 5] 4 1 2 3 (1,) () [1, [2, (3, 'x')]]
+{'a': [2], 'c': 1} True ['b', 'a', 'c'] [('b', 6), ('a', [2]), ('c', 1)] 6 2 {'a': [2], 'c': 1, 'z': None} {'x': 0, 'y': 1}
+[(1, 0), (2, 0), (2, 1)] {1} 30 {2}
+[2, 3] [1, 2] True True [(1, 'a'), (2, 'b')] [2, 1]
+[('the', 3), ('cat', 1), ('dog', 1), ('end', 1)]
+{'cat': 1, 'dog': 1, 'end': 1} True True [1, 2] apple {'a': 1} set()
+(1, 2, (), 3, {}) (1, 5, (6, 7), 8, {'d': 9}) (1, 2, (3,), 4, {}) (0, 1, (), 3, {})
+1 2 10 3
+7 3 [0, 1, 2] [2, 2, 2]
+[0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89] fib
+3
+0 2 4 6 else 2
+[<square of 9.0>, <dot of 0.0>, <square of 1.0>] [<dot of 0.0>, <square of 1.0>, <square of 9.0>] 3 3 True True True
+(8, 12) 2 8 [8, 12] True 12 True None
+['D', 'B', 'C', 'A']
+done; ('failed', 3, 'code 3')
+done; ('KeyError', "'k'")
+done; ('IndexError', 'list index out of range')
+done; ('ZeroDivisionError', 'division by zero')
+done; ('TypeError', "unsupported operand type(s) for +: 'int' and 'str'")
+done; ('NameError', "name 'undefined' is not defined")
+done; ('UnboundLocalError', "cannot access local variable 'later' where it is not associated with a value")
+done; ('ValueError', "invalid literal for int() with base 10: 'x'")
+done; ('AttributeError', "'NoneType' object has no attribute 'x'")
+done; ('fine', 5)
+finally 0; finally 1; 1
+again a ValueError('a')
+4
+2
