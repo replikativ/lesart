@@ -80,11 +80,16 @@
    :function :callable :method :callable :macro :callable
    :variable :value
    :class :type :struct :type :enum :type :record :type :interface :type :trait :type :annotation :type :type :type
-   :impl :extension})
+   :impl :extension
+   :document :document
+   :section :section :slide :section :page :section
+   :property :value :field :value :formula :value :value :value :name :value
+   :part :part})
 
 (defn role
-  "What a `:kind` of form is in all languages: a :module, :type, :callable, :value,
-  or an :extension, that says something of a type that is defined elsewhere."
+  "What a `:kind` of form is in any format: a :module, :type, :callable, :value, or
+  an :extension, that says something of a type that is defined elsewhere. In
+  documents a :document, :section or :value, or a :part besides the text."
   [kind]
   (roles kind))
 

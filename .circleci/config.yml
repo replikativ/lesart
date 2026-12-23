@@ -13,7 +13,7 @@ commands:
             - v1-deps-
       - run:
           name: Resolve dependencies
-          command: clojure -P -M:test:build
+          command: clojure -P -M:pdf:markdown:test:build
       - save_cache:
           key: v1-deps-{{ checksum "deps.edn" }}
           paths:
@@ -31,7 +31,7 @@ jobs:
     executor: tools/clojurecli
     steps:
       - prepare
-      - run: clojure -M:test
+      - run: clojure -M:pdf:markdown:test
 
   jar:
     executor: tools/clojurecli

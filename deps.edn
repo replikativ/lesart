@@ -7,7 +7,21 @@
         run.endive/compiler   {:mvn/version "1.3.1"}}
 
  :aliases
- {:test {:extra-paths ["test" "dev"]
+ {;; What lesart.pdf needs.
+  :pdf {:extra-deps {org.apache.pdfbox/pdfbox {:mvn/version "3.0.8"}}}
+
+  ;; What lesart.markdown needs.
+  :markdown {:extra-deps {com.vladsch.flexmark/flexmark {:mvn/version "0.64.8"}
+                          com.vladsch.flexmark/flexmark-ext-tables {:mvn/version "0.64.8"}
+                          com.vladsch.flexmark/flexmark-ext-gfm-tasklist {:mvn/version "0.64.8"}
+                          com.vladsch.flexmark/flexmark-ext-gfm-strikethrough {:mvn/version "0.64.8"}
+                          com.vladsch.flexmark/flexmark-ext-footnotes {:mvn/version "0.64.8"}
+                          com.vladsch.flexmark/flexmark-ext-wikilink {:mvn/version "0.64.8"}
+                          clj-commons/clj-yaml {:mvn/version "1.0.29"}
+                          org.replikativ/hasch {:mvn/version "0.4.105"
+                                                :exclusions [org.clojure/clojurescript]}}}
+
+  :test {:extra-paths ["test" "dev"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/sha "7284cda41fb9edc0f3bc6b6185cfb7138fc8a023"}}
          :main-opts ["-m" "cognitect.test-runner"]}

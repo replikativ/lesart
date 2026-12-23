@@ -58,7 +58,7 @@
            (lesart/uses found "a.f")))
     (is (= #{"a.f"} (lesart/meanings found "a.f")))
     (is (= [] (lesart/uses found "a.nothing") (lesart/definitions found "a.nothing")))
-    (is (= {} (:files (lesart/project ["a.py"] read {:only [:go]}))))))
+    (is (= {} (:files (lesart/project ["a.py"] read {:formats [:go]}))))))
 
 (deftest a-directory
   (let [top (.toFile (Files/createTempDirectory "lesart" (make-array FileAttribute 0)))

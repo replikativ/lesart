@@ -5,7 +5,8 @@
 [![CircleCI](https://circleci.com/gh/replikativ/lesart.svg?style=shield)](https://circleci.com/gh/replikativ/lesart)
 [![last-commit](https://img.shields.io/github/last-commit/replikativ/lesart/main.svg)](https://github.com/replikativ/lesart)
 
-**Who calls this? Source code in five languages, as Clojure data.**
+**Who calls this, and where is it written down? Source code and documents as
+Clojure data.**
 
 *Lesart* is German for a **reading** of a text: one way to understand it, from
 nothing but the text itself.
@@ -16,6 +17,9 @@ dependencies, no language servers, and nothing native. The parsers are
 [tree-sitter](https://tree-sitter.github.io) compiled to WebAssembly, which runs
 inside the JVM.
 
+It also reads [documents](doc/documents.md): Markdown, Word, Excel, PowerPoint,
+LibreOffice and PDF. Their sections, cells and links are found in the same way.
+
 > **Experimental.** The API and the names it returns may still change between
 > releases.
 
@@ -24,8 +28,10 @@ inside the JVM.
 - 🔎 **[Uses, not matches](doc/accuracy.md)** — `task.run()` counts as a use of
   `app.model.Task.run` when the source says that `task` is a Task, also when it
   says so in another file. Measured against the compilers of each language.
+- 📄 **[Documents, too](doc/documents.md)** — which formulas use this cell, which
+  notes link here, and which part of the documentation names this function.
 - 📦 **One dependency** — a jar of about 600 KB with all parsers, on any platform
-  with a JVM.
+  with a JVM. Only Markdown and PDF need libraries that you add.
 - 🧩 **[File by file](doc/readers.md)** — each file is read on its own and gives
   plain data. Keep it, and read only what changes.
 - 🌳 **[The syntax, too](doc/interpreter.md)** — the parsed tree as nested maps.
@@ -94,6 +100,20 @@ types of a project, whatever its language calls them:
 For other files, like those of a commit, use `(lesart/project paths read)`, where
 `(read path)` returns the bytes of one.
 
+### With the documentation
+
+```clojure
+(def project
+  (lesart/directory "path/to/project" {:formats (conj lesart/source :markdown)}))
+
+(lesart/uses project "app.model.Task.run")
+;; => [{:path "README.md" :line 12 :column 5 :in "Usage"}
+;;     {:path "tests/test_app.py" :line 5 :column 14 :in "test_run"}]
+```
+
+Documents are only read when you ask for them. Markdown needs libraries of its
+own, see [Documents](doc/documents.md).
+
 ### What things are called
 
 By what others import them as:
@@ -105,6 +125,7 @@ By what others import them as:
 | Go | `example.org/app/model.Task.Run` |
 | Java | `org.acme.Task.run` — overloads share theirs |
 | Rust | `the_app.model.Task.run` |
+| Documents | `doc/guide.md#use`, `budget.xlsx#Sheet1!B3` — the path, then what is in it |
 
 lesart looks into `go.mod`, `Cargo.toml`, `tsconfig.json`, `package.json` and for
 `pyproject.toml` to know them. [Readers](doc/readers.md) has the details.
@@ -175,7 +196,11 @@ src/lesart/
   go.clj
   java.clj
   rust.clj
-  names.clj         scopes and types, for all readers but that of Python
+  markdown.clj      readers of documents
+  office.clj        … with cells.clj, addresses and formulas
+  pdf.clj
+  markdown/         the syntax of Markdown, with its places in the source
+  names.clj         scopes and types, for all languages but Python
   alias.clj         names that stand for others, followed across files
   tree_sitter.clj   text becomes a syntax tree
   syntax.clj        helpers to read these
@@ -188,6 +213,7 @@ dev/demo/           the interpreter
 ## Documentation
 
 - [Readers: names, forms, and keeping an index](doc/readers.md)
+- [Documents: Markdown, Office files and PDFs](doc/documents.md)
 - [Accuracy: what it finds and what it misses](doc/accuracy.md)
 - [Writing an interpreter](doc/interpreter.md)
 - [Measuring against compilers](dev/compare/README.md)
@@ -195,7 +221,7 @@ dev/demo/           the interpreter
 ## Development
 
 ```sh
-clojure -M:test
+clojure -M:pdf:markdown:test
 clojure -M:format               # check; -M:ffix to fix
 clojure -T:build jar
 build/tree-sitter/build.sh      # the parsers, needs Zig; only to change their versions

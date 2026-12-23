@@ -1,19 +1,21 @@
 (ns lesart.core
-  "Definitions and references in source code, by reading it.
+  "Definitions and references in source code and documents, by reading them.
 
     (def project (lesart/directory \"path/to/project\"))
     (lesart/uses project \"app.model.Task.run\")
     ;; => [{:path \"tests/test_app.py\" :line 6 :column 14 :in \"test\" …}]
 
   Nothing is run, built or downloaded. What `task` is in `task.run()` is known
-  when the source says so, and else the use is left out.
+  when the source says so, and else the use is left out. Documents are read when
+  asked for, `(directory \"docs\" {:formats documents})`, see `readers`.
 
   A reader is a map of its `:name`, `:version` and `:extensions`, and `:read`, a
   function of the path and the bytes of one file. It returns the `:ns`, what the
   file is called, an `:error` if there is one, and `:forms` in the order of the
   text, each with
 
-    :kind     :module, :function, :class, :method, :variable …
+    :kind     :module, :function, :class, :method, :section, :formula …
+    :role     what that is in any format, see `lesart.alias/role`
     :name     what it is called in the file, \"Task.run\"
     :text     its source, without that of other forms in it
     :defines  the names that it defines, for all files: #{\"app.model.Task.run\"}
@@ -30,6 +32,7 @@
             [lesart.project :as project]
             [lesart.python :as python]
             [lesart.rust :as rust]
+            [lesart.office :as office]
             [lesart.syntax :as syntax]
             [lesart.typescript :as typescript])
   (:import [java.io File]
@@ -38,14 +41,31 @@
 
 (set! *warn-on-reflection* true)
 
+(def source "The formats of source code." [:python :typescript :java :go :rust])
+(def documents "The formats of documents." [:markdown :office :pdf])
+
+(defn- library
+  "A reader that needs libraries which are only there if someone added them."
+  [format reader needs]
+  (fn [settings]
+    ((try (requiring-resolve reader)
+          (catch Exception e (throw (ex-info (str "Reading " format " files needs " needs) {:type ::missing-library} e))))
+     settings)))
+
+(def ^:private formats
+  {:python python/reader :typescript typescript/reader :java java/reader :go go/reader :rust rust/reader
+   :office office/reader
+   :markdown (library "Markdown" 'lesart.markdown/reader "the libraries of the :markdown alias of lesart")
+   :pdf (library "PDF" 'lesart.pdf/reader "org.apache.pdfbox/pdfbox")})
+
 (defn readers
-  "The readers of all languages, or of those named in `:only`, for the `settings`
-  of a project."
+  "The readers of the `:formats`, those of `source` if not given, for the `settings`
+  of a project. Of `documents`, :markdown and :pdf need other libraries."
   ([] (readers nil))
-  ([{:keys [only positions?] :as settings}]
-   (vec (for [[language reader] [[:python python/reader] [:typescript typescript/reader] [:java java/reader] [:go go/reader] [:rust rust/reader]]
-              :when (or (nil? only) (some #{language} only))]
-          (reader (cond-> (get settings language) positions? (assoc :positions? true)))))))
+  ([{:keys [positions?] names :formats :as settings}]
+   (vec (for [format (or names source)]
+          ((or (formats format) (throw (ex-info (str "No reader for " format) {:type ::format})))
+           (cond-> (get settings format) positions? (assoc :positions? true)))))))
 
 (defn settings
   "What the files of a project say about its names, for `readers`: see
@@ -64,33 +84,39 @@
   (let [found (Arrays/binarySearch starts (int at)) line (if (neg? found) (- (- found) 2) found)]
     {:line (inc line) :column (inc (- (long at) (aget starts line)))}))
 
-(defn- read-one [reader path ^bytes payload]
-  (let [{:keys [forms] :as file} ((:read reader) path payload)
-        starts (starts-of-lines (syntax/decode payload))]
-    (assoc file :language (:name reader)
+(defn- read-one
+  "What the reader returns, with lines and columns where there are any: a cell or
+  a page has none."
+  [reader path ^bytes payload]
+  (let [file ((:read reader) path payload)
+        starts (delay (starts-of-lines (syntax/decode payload)))
+        placed (fn [at] (when at (position @starts at)))]
+    (assoc file :format (:name reader)
            :forms (mapv (fn [form]
-                          (-> form
-                              (merge (position starts (:at form)))
+                          (-> (merge form (placed (:at form)))
                               (dissoc :at)
-                              (assoc :references (mapv (fn [[at name]] (assoc (position starts at) :name name)) (:references form)))))
-                        forms))))
+                              (assoc :references (if-let [references (:references form)]
+                                                   (mapv (fn [[at name]] (assoc (placed at) :name name)) references)
+                                                   (mapv #(hash-map :name %) (sort (:uses form)))))))
+                        (:forms file)))))
 
 (defn project
   "Reads `paths`, relative to the top of a project, of which `(read path)` returns
   the bytes. Returns the `:files` by their paths, and `:unreadable`, those that
-  could not be read at all with the reason. Files of other languages are left out.
+  could not be read at all with the reason. Files of other formats are left out.
 
-    :only      languages, [:python :typescript :java :go :rust]
-    :settings  instead of what `settings` finds, merged by language
-    :max-bytes  larger files are unreadable, 2 MB if not given"
+    :formats    `source` if not given, or `documents`, or any of these, like
+                [:python :markdown]
+    :settings   instead of what `settings` finds, merged by format
+    :max-bytes  larger files are unreadable: 2 MB if not given, 25 MB for Office
+                and PDF"
   ([paths read] (project paths read nil))
-  ([paths read {:keys [only max-bytes] given :settings}]
-   (let [max-bytes (long (or max-bytes 2000000))
-         found (settings paths #(String. ^bytes (read %) "UTF-8"))
-         readers (readers (assoc (merge-with merge (dissoc found :unreadable) given) :only only :positions? true))
+  ([paths read {:keys [formats max-bytes] given :settings}]
+   (let [found (settings paths #(String. ^bytes (read %) "UTF-8"))
+         readers (readers (assoc (merge-with merge (dissoc found :unreadable) given) :formats formats :positions? true))
          results (pmap (fn [[path reader]]
                          [path (try (let [payload (read path)]
-                                      (if (< max-bytes (alength ^bytes payload)) {:failed "Too large"} (read-one reader path payload)))
+                                      (if (< (long (or max-bytes (:max-bytes reader) 2000000)) (alength ^bytes payload)) {:failed "Too large"} (read-one reader path payload)))
                                     (catch Exception e {:failed (or (ex-message e) (str (class e)))})
                                     (catch StackOverflowError _ {:failed "Nested too deeply"}))])
                        (doall (for [path (sort paths) :let [reader (reader-of readers path)] :when reader] [path reader])))
@@ -98,15 +124,23 @@
          forms (for [[path {:keys [forms]}] files form forms] (assoc (dissoc form :references) :path path))
          defined (delay (reduce (fn [found form] (reduce #(update %1 %2 (fnil conj []) form) found (:defines form))) {} forms))
          aliases (delay (reduce (fn [found [name target]] (update found name (fnil conj #{}) target)) {} (mapcat :aliases forms)))
-         resolve (memoize #(alias/resolve-name @aliases (fn [name] (contains? @defined name)) %))]
+         ;; What links to a file, or to a place in one, is no alias in a module.
+         path? (comp (set paths) #(first (str/split % #"#" 2)))
+         resolve (memoize #(alias/resolve-name @aliases (fn [name] (or (contains? @defined name) (path? name))) %))
+         touching (into {} (keep (juxt :name :touches?)) readers)
+         used (delay (reduce (fn [found [name use]] (update found name (fnil conj []) use)) {}
+                             (for [[path {:keys [forms]}] files {:keys [name references]} forms reference references
+                                   target (resolve (:name reference))]
+                               [target (-> reference (dissoc :name) (assoc :path path :in name))])))]
      {:files files
       :unreadable (merge (:unreadable found) (into {} (keep (fn [[path {:keys [failed]}]] (when failed [path failed]))) results))
       ::defined defined
       ::resolve resolve
-      ::uses (delay (reduce (fn [found [name use]] (update found name (fnil conj []) use)) {}
-                            (for [[path {:keys [forms]}] files {:keys [name references]} forms reference references
-                                  target (resolve (:name reference))]
-                              [target (-> reference (dissoc :name) (assoc :path path :in name))])))})))
+      ::uses used
+      ;; Names that stand for several, like a range of cells.
+      ::touching (delay (for [[path {:keys [format forms]}] files :let [touches? (touching format)] :when touches?
+                              name (into #{} (mapcat :uses) forms) :when (not (contains? @defined name))]
+                          [name touches?]))})))
 
 (def ^:private never #{"node_modules" "target" "dist" "vendor" "venv" "__pycache__"})
 
@@ -141,6 +175,9 @@
 
 (defn uses
   "Where the source refers to `name`: the `:path`, `:line` and `:column`, and `:in`,
-  the name of the form there, nil outside of others."
+  the name of the form there, nil outside of others. In Office files and PDFs
+  there are no lines."
   [project name]
-  (vec (sort-by (juxt :path :line :column) (distinct (mapcat #(get @(::uses project) %) (meanings project name))))))
+  (let [names (meanings project name)
+        several (for [[use touches?] @(::touching project) :when (touches? use names)] use)]
+    (vec (sort-by (juxt :path :line :column) (distinct (mapcat #(get @(::uses project) %) (concat names several)))))))

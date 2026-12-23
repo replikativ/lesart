@@ -6,7 +6,7 @@
   <version>template</version>
   <packaging>jar</packaging>
   <name>Lesart</name>
-  <description>Definitions and references in Python, TypeScript, Go, Java and Rust source, on the JVM.</description>
+  <description>Definitions and references in source code and documents, on the JVM: Python, TypeScript, Go, Java, Rust, Markdown, Office files and PDF.</description>
   <url>https://github.com/replikativ/lesart</url>
   <licenses>
     <license>

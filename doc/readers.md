@@ -6,7 +6,7 @@ and joins the results. When you keep an index of your own, use them directly.
 ```clojure
 (require '[lesart.core :as lesart])
 
-(def python (first (lesart/readers {:only [:python]})))
+(def python (first (lesart/readers {:formats [:python]})))
 
 ((:read python) "src/app/store.py" bytes)
 ```
@@ -33,7 +33,7 @@ needs those files that it changes.
 
 | | |
 |---|---|
-| `:role` | what it is in any language: `:module`, `:type`, `:callable`, `:value`, or `:extension`, an `impl` of Rust |
+| `:role` | what it is in any language: `:module`, `:type`, `:callable`, `:value`, or `:extension`, an `impl` of Rust; in [documents](documents.md) `:document`, `:section`, `:value` or `:part` |
 | `:kind` | what its language calls it: `:class`, `:struct`, `:interface`, `:trait`, `:enum`, `:method`, `:function` … |
 | `:name` | its name in the file, `"Task.run"`; nil for the rest of the file |
 | `:text` | its source with the comments before it, without the forms in it |
@@ -42,7 +42,7 @@ needs those files that it changes.
 | `:aliases` | what names stand for, for other files |
 
 In a `project` each form also has a `:line` and `:column`, and `:references` with
-those of each use.
+those of each use. Cells and pages have none.
 
 Methods are forms of their own, those that an interface only declares, too. In Go
 and Java, where a package has many files, no form defines the package.
@@ -83,9 +83,12 @@ To say it yourself, or to correct it:
 (lesart/directory "path/to/project" {:settings {:python {:roots ["services/api"]}}})
 ```
 
-## Another language
+## Another format
 
-Needs a grammar in `build/tree-sitter/build.sh`, and a reader that translates its
-syntax to the nodes described in `lesart.names`, which does the rest: scopes,
-types and aliases. [go.clj](../src/lesart/go.clj) is the shortest, with about 200
-lines.
+A reader is a map of `:name`, `:version`, `:extensions` and `:read`, as the
+docstring of `lesart.core` has it.
+
+A language needs a grammar in `build/tree-sitter/build.sh`, and a reader that
+translates its syntax to the nodes described in `lesart.names`, which does the
+rest: scopes, types and aliases. [go.clj](../src/lesart/go.clj) is the shortest,
+with about 200 lines.
