@@ -4,6 +4,7 @@
   Names are those of Java with a dot everywhere, \"org.acme.Task.Kind.OPEN\".
   Overloads share theirs."
   (:require [clojure.string :as str]
+            [lesart.alias :as alias]
             [lesart.names :as names]
             [lesart.syntax :as syntax :refer [at field fields member text type? typed]]))
 
@@ -145,8 +146,7 @@
 
 (defn- method [node name]
   (at node :function :name name :type-params (type-params node) :params (params node) :returns (dimensions node (some-> (field node "type") tpe))
-      :extra (concat (annotations node) (map tpe (mapcat :children (typed node "throws")))) :body (lambda-body (field node "body"))
-      :flat? (nil? (field node "body"))))
+      :extra (concat (annotations node) (map tpe (mapcat :children (typed node "throws")))) :body (lambda-body (field node "body"))))
 
 (defn- class-node [node name body]
   (let [fields-of (fn [m] (let [type (tpe (field m "type")) all (fields m "declarator")]
@@ -232,7 +232,7 @@
     {:implicit-this? true :shared? true :separate-types? true
      :ambient (fn [{:keys [module packages]} name _]
                 (when (and (upper? name) (not (lang name)))
-                  (str (or (some-> (of-packages name) packages) module) "." name)))
+                  (alias/member (or (some-> (of-packages name) packages) module) name)))
      :external? #(re-find #"^(java|javax|jdk|sun)\." %)
      :items ["[*]" "[]"]
      :containers (merge (one "Collection List Set SortedSet NavigableSet Iterable Iterator ListIterator Queue Deque Stream ArrayList LinkedList HashSet LinkedHashSet TreeSet ArrayDeque PriorityQueue Vector Stack Spliterator Optional EnumSet CopyOnWriteArrayList ConcurrentLinkedQueue BlockingQueue"

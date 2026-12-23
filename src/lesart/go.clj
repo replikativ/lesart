@@ -3,6 +3,7 @@
 
   Names are those by which others import something, \"example.org/app/model.Task.Run\"."
   (:require [clojure.string :as str]
+            [lesart.alias :as alias]
             [lesart.names :as names]
             [lesart.syntax :as syntax :refer [at but field fields member text type? typed]]))
 
@@ -176,7 +177,7 @@
                                        :else [(tpe type)])
                           :extra (when interface? (for [e (:children type) :when (and (type? e "type_elem") (< 1 (count (:children e))))] (tpe e)))
                           :members (concat (for [{:keys [name type method node]} found]
-                                             (if method (merge (at node :function :name name :flat? true) method) (at node :field :name name :type type)))
+                                             (if method (merge (at node :function :name name) method) (at node :field :name name :type type)))
                                            (when-not (or interface? (type? type "struct_type"))
                                              ;; `ID(x)` is an ID.
                                              [(at spec :field :silent? true :type (at spec :fn-type :returns (at spec :name :name (text (field spec "name")) :type? true)))])))
@@ -201,13 +202,16 @@
 
 (def ^:private language
   {:shared? true :sequential? true :separate-types? true
-   :ambient (fn [{:keys [module]} name _] (when-not (builtin name) (str module "." name)))
+   :ambient (fn [{:keys [module]} name _] (when-not (builtin name) (alias/member module name)))
    :items ["[]"] :each "[]"})
 
-(defn- module-name [modules path]
+(defn- module-name
+  "The path to import it by. Without a go.mod that is the directory, or at the
+  top what the package calls itself."
+  [modules path root-node]
   (let [dir (str/replace path #"/?[^/]*$" "")
         [root name] (first (sort-by (comp - count key) (filter #(let [root (key %)] (or (= "" root) (= root dir) (str/starts-with? dir (str root "/")))) modules)))]
-    (cond (nil? name) (if (= "" dir) "." dir) (= root dir) name :else (str name "/" (if (= "" root) dir (subs dir (inc (count root))))))))
+    (cond (nil? name) (if (= "" dir) (or (some-> (first (typed root-node "package_clause")) :children first text) "main") dir) (= root dir) name :else (str name "/" (if (= "" root) dir (subs dir (inc (count root))))))))
 
 (defn reader
   "    :modules  the module of the go.mod in each directory, {\"\" \"example.org/app\"}"
@@ -215,7 +219,7 @@
   ([{:keys [modules positions?]}]
    {:name :go :version 1 :extensions #{"go"}
     :read (fn [path payload]
-            (syntax/read-file :go payload nil
+            (syntax/read-file :go payload #(str % "\n") ; the parser wants one at the end
                               (fn [root comments]
-                                (names/forms {:text syntax/*text* :language language :positions? positions? :comments comments :module (module-name modules path)
+                                (names/forms {:text syntax/*text* :language language :positions? positions? :comments comments :module (module-name modules path root)
                                               :nodes (doall (keep statement (:children root)))}))))}))

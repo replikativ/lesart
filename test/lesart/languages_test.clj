@@ -148,3 +148,35 @@
            ["src/a.rs" "fn f() { let x = if a { 1 }" " else if b { 2 }" "; }"] ["src/a.rs" "fn f() { let x = g()" ".a(|y| y)" "; }"]]]
     (let [found (deref (future (project {path (str before (str/join (repeat 60 each)) after)})) 20000 nil)]
       (is (= {} (some-> found unfinished)) (str path each)))))
+
+(deftest the-same-in-all-languages
+  (doseq [[path type others source]
+          [["a.py" "a.Task" {} "class Task:\n    size = 1\n    def run(self): pass\ndef start(): pass\nLIMIT = 1"]
+           ["a.ts" "a.Task" {"a.Runs" :type "a.Runs.go" :callable "a.Kind" :type "a.Alias" :type "a.Shape" :type "a.Shape.draw" :callable}
+            "export class Task { size = 1; run() {} }\nexport function start() {}\nexport const LIMIT = 1\ninterface Runs { go(): void; left: number }\nenum Kind { A }\ntype Alias = string\ntype Shape = { draw(): void }"]
+           ["a.go" "a.Task" {"a.Runs" :type "a.Runs.go" :callable "a.Alias" :type}
+            "package a\ntype Task struct { size int }\nfunc (t *Task) run() {}\nfunc start() {}\nconst LIMIT = 1\ntype Runs interface { go() }\ntype Alias = string"]
+           ["src/a.rs" "crate.a.Task" {"crate.a.Runs" :type "crate.a.Runs.go" :callable "crate.a.Kind" :type "crate.a.again" :callable "crate.a.inner" :module}
+            "struct Task { size: i32 }\nimpl Task { fn run(&self) {} }\nfn start() {}\nconst LIMIT: i32 = 1;\ntrait Runs { fn go(&self); }\nenum Kind { A }\nmacro_rules! again { () => {} }\nmod inner { }"]
+           ["Task.java" "Task" {"Runs" :type "Runs.go" :callable "Kind" :type "Pair" :type}
+            "class Task { int size = 1; void run() {} }\ninterface Runs { void go(); }\nenum Kind { A }\nrecord Pair(int a) {}"]]
+          :let [source (cond-> source (= path "a.go") (str/replace "go()" "Go()"))
+                others (cond-> others (= path "a.go") (-> (dissoc "a.Runs.go") (assoc "a.Runs.Go" :callable)))
+                found (project {path source}) role #(mapv :role (lesart/definitions found %))]]
+    (is (= {} (unfinished found)) path)
+    (is (= [:type] (role type) (role (str type ".size"))) (str path ": a field is told with its type"))
+    (is (= [:callable] (role (str type ".run"))) path)
+    (when-not (= path "Task.java")
+      (is (= [:callable] (role (str/replace type "Task" "start"))) path)
+      (is (= [:value] (role (str/replace type "Task" "LIMIT"))) path))
+    (doseq [[name expected] others] (is (= [expected] (role name)) (str path " " name)))
+    (is (every? #{:module :type :callable :value :extension} (map :role (:forms (first (vals (:files found)))))) path)))
+
+(deftest things-in-no-package
+  (let [found (project {"A.java" "class A { static void f() {} }" "B.java" "class B { void g() { A.f(); } }"
+                        "main.go" "package main\nfunc f() {}" "more.go" "package main\nfunc g() { f() }" "sub/x.go" "package sub\nfunc h() {}"
+                        "__init__.py" "def i(): pass\ndef j(): i()"})]
+    (is (= [["B.java" 1 "B.g"]] (uses found "A.f")))
+    (is (= [["more.go" 2 "g"]] (uses found "main.f")))
+    (is (= [["sub/x.go" 2 :function "h"]] (definitions found "sub.h")))
+    (is (= [["__init__.py" 2 "j"]] (uses found "i")))))

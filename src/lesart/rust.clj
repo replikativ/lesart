@@ -276,7 +276,7 @@
           (if (and (= 1 (count found)) (:bind (first found)))
             (at node :seq :children [(assoc (first found) :to (:to node) :type type :silent? false :value value) (some-> (field node "alternative") expr)])
             (at node :seq :children (concat [type value] (map #(cond-> % (:bind %) (assoc :to (:to node))) (if type (patterns p {:op :typed :from (:from node) :to (:to node) :type type}) found)) [(some-> (field node "alternative") expr)]))))
-        ("function_item" "function_signature_item") (merge (at node :function :name name :flat? (type? node "function_signature_item")) (function node))
+        ("function_item" "function_signature_item") (merge (at node :function :name name) (function node))
         ("struct_item" "union_item")
         (let [body (field node "body") self (at node :name :name name)]
           (at node :class :kind :struct :name name :type-params (type-params node)

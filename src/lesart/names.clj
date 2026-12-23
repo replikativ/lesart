@@ -125,7 +125,7 @@
         (or (when (and inherited (not (Character/isUpperCase (.charAt ^String name 0)))) {:target (str inherited "." name)})
             (when (and star (not (contains? (:known language) name)) (Character/isUpperCase (.charAt ^String name 0))) {:target (str star "." name)})
             (when-let [target (when ambient (ambient file name how))] {:target target})
-            (when (and star? (not (contains? (:known language) name))) {:target (str (:module file) "." name) :kind :star}))
+            (when (and star? (not (contains? (:known language) name))) {:target (alias/member (:module file) name) :kind :star}))
         (let [bound (when (or (not= :class kind) implicit-this? (:visible? scope)) (get names name))
               bound (if callable? (seq (remove #(and (= :variable (:kind %)) (= :block kind)) bound)) bound)
               bound (if (and sequential? at (= :block kind))
@@ -136,7 +136,7 @@
           (cond
             (nil? binding) (recur outer inherited (or star (first (:stars scope))))
             target binding
-            (:name scope) {:kind (:kind binding) :target (str (:name scope) "." name)}
+            (:name scope) {:kind (:kind binding) :target (alias/member (:name scope) name)}
             :else {:local? true :bindings (vec bound) :scopes scopes}))))))
 
 (defn- untold? [{:keys [value type given nothing?]}] (and (nil? type) (nil? given) (or (and nothing? (nil? value)) (= :nothing (:op value)))))
@@ -396,7 +396,7 @@
       :lambda (all (function-scopes file scopes node) (concat (:type-params node) (:params node) [(:returns node)] (:body node)))
       :block (all (cons (scope :block (:children node)) scopes) (:children node))
       :function (all (function-scopes file scopes node) (concat (:type-params node) (:params node) [(:returns node)] (:extra node) (:body node)))
-      :class (let [inner (class-scopes file scopes (when-let [outer (some :name (take 1 scopes))] (str outer "." (:name node))) node)]
+      :class (let [inner (class-scopes file scopes (when-let [outer (some :name (take 1 scopes))] (alias/member outer (:name node))) node)]
                (concat (all (rest inner) (concat (:type-params node) (:bases node) (:extra node))) (all inner (:members node))))
       :let (concat (all scopes (concat (when-not (:silent? node) [(:type node) (cond-> (:value node) (:type node) (expect (annotated file scopes (:type node))))]) (:refs node)))
                    ;; `{task} = props` refers to props.task
@@ -482,29 +482,29 @@
                             (:union :all) (mapcat members (:types node))
                             :same (members (:value node))
                             (:object :shape) (mapcat (fn [{:keys [name] :as entry}]
-                                                       (when name (let [name (str prefix "." name)] (cons name (shape name entry)))))
+                                                       (when name (let [name (alias/member prefix name)] (cons name (shape name entry)))))
                                                      (or (:entries node) (:members node)))
                             nil))
                         [value type]))
         define
         (fn define [scopes prefix shown {:keys [op name kind] :as node}]
-          (let [full (str prefix "." name) shown* (if shown (str shown "." name) name) {:keys [start end]} (piece node)]
+          (let [full (alias/member prefix name) shown* (if shown (str shown "." name) name) {:keys [start end]} (piece node)]
             (case op
               :function [{:at (:from node) :kind (or kind (if shown :method :function)) :name shown* :start start :text (subs text start end) :defines [full]
                           :aliases (if (:property? node) (holding full (returned file scopes node)) (holding full (function-type file scopes node)))
                           :references (references file scopes node)}]
               :let (let [names (map first (:bind node))]
                      [{:at (:from node) :kind (if (= :lambda (:op (:value node))) :function (or kind :variable)) :name (str/join ", " names) :start start :text (subs text start end)
-                       :defines (concat (map #(str prefix "." %) names)
-                                        (when (= 1 (count names)) (shape (str prefix "." (first names)) node)))
-                       :aliases (mapcat (fn [[name place]] (variable-aliases scopes (str prefix "." name) (assoc node :place place))) (:bind node))
+                       :defines (concat (map #(alias/member prefix %) names)
+                                        (when (= 1 (count names)) (shape (alias/member prefix (first names)) node)))
+                       :aliases (mapcat (fn [[name place]] (variable-aliases scopes (alias/member prefix name) (assoc node :place place))) (:bind node))
                        :references (references file scopes node)}])
               (:class :impl)
               (let [node (as-fields node)
                     full (if (= :impl op) (first (named (annotated file (with-params scopes node) (:type node)))) full)
                     shown* (if (= :impl op) (some-> full alias/last-part) shown*)
                     [{:keys [bases]} :as inner] (class-scopes file scopes full node)
-                    parts (filter #(or (#{:class :impl} (:op %)) (and (= :function (:op %)) (not (:flat? node)))) (pieces (:members node)))
+                    parts (filter #(#{:class :impl :function} (:op %)) (pieces (:members node)))
                     part? (set parts)
                     fields (remove part? (pieces (:members node)))]
                 (when full
@@ -536,13 +536,13 @@
                                        :else (references file scopes node)))
         forms (cons {:kind :module :start 0 :text (without text 0 (count text) (sort-by :start (map piece found)))
                      :defines (concat (when-not (:shared? language) [module])
-                                      (for [{:keys [name value]} exports :when value] (str module "." name)))
-                     :aliases (concat (for [{:keys [target]} stars] [(str module "*") (str target "*")])
+                                      (for [{:keys [name value]} exports :when value] (alias/member module name)))
+                     :aliases (concat (for [{:keys [target]} stars :when (not= "" module)] [(str module "*") (str target "*")])
                                       (for [{:keys [name target value]} exports
                                             :let [target (or target (first (named (type-of file scopes value))))]
-                                            :when (and target (not= target (str module "." name)))] [(str module "." name) target])
+                                            :when (and target (not= target (alias/member module name)))] [(alias/member module name) target])
                                       (when (:imports-count? language)
-                                        (for [[name [{:keys [kind target]}]] (:names top) :when (= :import kind)] [(str module "." name) target])))
+                                        (for [[name [{:keys [kind target]}]] (:names top) :when (= :import kind)] [(alias/member module name) target])))
                      :references (mapcat others nodes)} forms)
         ;; An export with a name of its own is not defined where it is only renamed.
         renamed (into #{} (mapcat (fn [{:keys [aliases]}] (keep (fn [[n t]] (when-not (str/ends-with? n "*") n)) aliases))) (take 1 forms))
@@ -554,6 +554,6 @@
         called (memoize #(used aliases defined open? external? %))]
     {:ns module
      :forms (vec (for [{:keys [kind name text defines aliases references] start :at} forms]
-                   (cond-> {:ns module :kind kind :name name :text text :defines (set defines)
+                   (cond-> {:ns module :kind kind :role (alias/role kind) :name name :text text :defines (set defines)
                             :uses (into #{} (keep (comp called first)) references) :aliases (set aliases)}
                      positions? (assoc :at (or start 0) :references (for [[target at] references :let [name (called target)] :when (and at name)] [at name])))))}))

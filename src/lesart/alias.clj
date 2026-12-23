@@ -70,5 +70,23 @@
   (loop [i (dec (.length name))]
     (if (or (neg? i) (boundary? name i)) (subs name (inc i)) (recur (dec i)))))
 
+(defn member
+  "The name of what is in a thing; of what is in no package, just its own."
+  [prefix name]
+  (if (= "" prefix) name (str prefix "." name)))
+
+(def ^:private roles
+  {:module :module :namespace :module
+   :function :callable :method :callable :macro :callable
+   :variable :value
+   :class :type :struct :type :enum :type :record :type :interface :type :trait :type :annotation :type :type :type
+   :impl :extension})
+
+(defn role
+  "What a `:kind` of form is in all languages: a :module, :type, :callable, :value,
+  or an :extension, that says something of a type that is defined elsewhere."
+  [kind]
+  (roles kind))
+
 (defn ->text [[name target]] (str name " -> " target))
 (defn ->pair [text] (str/split text #" -> " 2))

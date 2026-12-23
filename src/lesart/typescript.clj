@@ -103,7 +103,7 @@
       ("object_type" "interface_body")
       (at node :shape :members (for [m children :when (type? m "property_signature" "method_signature" "call_signature" "construct_signature")
                                      :let [call? (type? m "call_signature" "construct_signature") name (if call? nil (or (key-name (field m "name")) "?"))]]
-                                 {:name name :type (if (or call? (type? m "method_signature")) (at m :fn-type :type-params (type-params m) :params (params m) :returns (some-> (or (field m "return_type") (field m "type")) tpe))
+                                 {:name name :type (if (or call? (type? m "method_signature")) (at m :fn-type :method? (type? m "method_signature") :type-params (type-params m) :params (params m) :returns (some-> (or (field m "return_type") (field m "type")) tpe))
                                                        (some-> (field m "type") tpe))})
           :children (concat (for [m children :when (type? m "index_signature")] (at m :seq :children (map tpe (:children m))))
                             (for [m children :let [name (field m "name")] :when (type? name "computed_property_name")] (expr name))))
@@ -142,7 +142,7 @@
                                 (function-parts m))
                          (at m :seq :children [(some-> (field m "name") expr) (merge (at m :lambda) (function-parts m))]))
                        ("method_signature" "abstract_method_signature")
-                       (when name (merge (at m :function :flat? true :name name) (function-parts m)))
+                       (when name (merge (at m :function :name name) (function-parts m)))
                        "public_field_definition"
                        (let [value (field m "value")]
                          (when name (at m :field :name name :type (some-> (field m "type") tpe) :value (some-> value expr))))
@@ -214,7 +214,9 @@
 
 (defn- shape-fields [node shape]
   (let [{:keys [members children]} (tpe shape)]
-    (concat (for [{:keys [name type]} members] (at node :field :name name :type type)) children)))
+    (concat (for [{:keys [name type]} members] (if (:method? type)
+                                                 (assoc (select-keys type [:from :to :type-params :params :returns]) :op :function :name name)
+                                                 (at node :field :name name :type type))) children)))
 
 (defn- outer [node inner] (when inner (assoc inner :outer {:from (:from node) :to (:to node)})))
 

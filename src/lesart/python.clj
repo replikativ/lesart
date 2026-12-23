@@ -102,7 +102,7 @@
       (when-let [module (absolute file (field node "module_name"))]
         (cons [nil module (field node "module_name")]
               (for [imported (fields node "name") :let [[name as] (aliased imported)]]
-                [(text as) (if (= "" module) (text name) (str module "." (text name))) name])))
+                [(text as) (if (= "" module) (text name) (alias/member module (text name))) name])))
       nil)))
 
 (defn- bindings
@@ -169,14 +169,14 @@
   [{:keys [module star?] :as file} scopes name]
   (loop [[{:keys [kind names] :as scope} & outer :as scopes] scopes inner? true]
     (if-not scope
-      (when (and star? (not (builtins name))) {:target (str module "." name) :kind :star})
+      (when (and star? (not (builtins name))) {:target (alias/member module name) :kind :star})
       (let [[{found :kind :as binding} :as all] (when (or inner? (not= :class kind)) (get names name))]
         (cond
           (nil? found) (recur outer (and inner? (= :comprehension kind)))
           (= :global found) (lookup file (list (last scopes)) name)
           (= :nonlocal found) (recur outer false)
           (:target binding) binding
-          (#{:class :module} kind) {:kind found :target (str (:name scope) "." name)}
+          (#{:class :module} kind) {:kind found :target (alias/member (:name scope) name)}
           :else {:local? true :bindings all :scopes scopes})))))
 
 ;; What a value is, is told by a map from suffixes to names: {"" "app.Task"} is a
@@ -503,11 +503,11 @@
                 (cond
                   ;; Another name for the same thing.
                   (and value (not annotation) (type? value "identifier" "attribute") (= "" (:place binding)))
-                  (when-let [target (get (type-of file scopes value) "")] [[(str prefix "." name) target]])
+                  (when-let [target (get (type-of file scopes value) "")] [[(alias/member prefix name) target]])
                   ;; Tasks = list[Task]
                   (and value (not annotation) (type? value "subscript" "binary_operator") (annotated file scopes value))
-                  (holding (str prefix "." name) (annotated file scopes value))
-                  :else (holding (str prefix "." name) (binding-type file scopes binding))))))
+                  (holding (alias/member prefix name) (annotated file scopes value))
+                  :else (holding (alias/member prefix name) (binding-type file scopes binding))))))
           names))
 
 ;; ---------------------------------------------------------------------------
@@ -593,7 +593,7 @@
         {:keys [children error?]} (tree-sitter/parse :python text)
         [parts package?] (module-parts roots path)
         module (str/join "." parts)
-        qualify #(str module "." %)
+        qualify #(alias/member module %)
         file {:text text :module module :package (if package? parts (vec (butlast parts)))}
         stars (for [node (tree-seq #(or (transparent? %) (type? % "module")) :children {:type "module" :children children})
                     :when (and (type? node "import_from_statement") (seq (typed node "wildcard_import")))
@@ -668,7 +668,7 @@
                         :else (references file scopes node)))
         forms (cons {:kind :module :start 0 :text (without file 0 (count text) found)
                      :defines (cons module (map qualify others))
-                     :aliases (concat (for [star (distinct stars)] [(str module "*") (str star "*")])
+                     :aliases (concat (for [star (distinct stars) :when (not= "" module)] [(str module "*") (str star "*")])
                                       (variable-aliases file scopes module others)
                                       ;; What others may import from here, where it is not
                                       ;; plainly from elsewhere.
@@ -686,7 +686,7 @@
         called (memoize #(used aliases defined open? %))]
     (cond-> {:ns module
              :forms (vec (for [{:keys [kind name text defines aliases references at]} forms]
-                           (cond-> {:ns module :kind kind :name name :text text :defines (set defines)
+                           (cond-> {:ns module :kind kind :role (alias/role kind) :name name :text text :defines (set defines)
                                     :uses (into #{} (keep (comp called first)) references)
                                     :aliases (set aliases)}
                              ;; To compare with other tools.

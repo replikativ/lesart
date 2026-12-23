@@ -1,128 +1,207 @@
 # lesart
 
-*Lesart*, German: a reading of a text.
+[![Slack](https://img.shields.io/badge/slack-join_chat-brightgreen.svg)](https://clojurians.slack.com/archives/CB7GJAN0L)
+[![Clojars](https://img.shields.io/clojars/v/org.replikativ/lesart.svg)](https://clojars.org/org.replikativ/lesart)
+[![CircleCI](https://circleci.com/gh/replikativ/lesart.svg?style=shield)](https://circleci.com/gh/replikativ/lesart)
+[![last-commit](https://img.shields.io/github/last-commit/replikativ/lesart/main.svg)](https://github.com/replikativ/lesart)
 
-Definitions and references in Python, TypeScript, JavaScript, Go, Java and Rust
-source, on the JVM. Who calls this method? Where is that class defined? It reads
-the source and nothing else: no build, no installed dependencies, no language
-servers, nothing native. The parsers are [tree-sitter](https://tree-sitter.github.io)
-as WebAssembly, which runs in the JVM.
+**Who calls this? Source code in five languages, as Clojure data.**
 
-**Experimental.** The API and the names it returns may still change.
+*Lesart* is German for a **reading** of a text: one way to understand it, from
+nothing but the text itself.
 
-## Use
+lesart finds definitions and references in Python, TypeScript and JavaScript,
+Go, Java and Rust. It reads the source and nothing else: no build, no installed
+dependencies, no language servers, and nothing native. The parsers are
+[tree-sitter](https://tree-sitter.github.io) compiled to WebAssembly, which runs
+inside the JVM.
+
+> **Experimental.** The API and the names it returns may still change between
+> releases.
+
+## Why lesart?
+
+- 🔎 **[Uses, not matches](doc/accuracy.md)** — `task.run()` counts as a use of
+  `app.model.Task.run` when the source says that `task` is a Task, also when it
+  says so in another file. Measured against the compilers of each language.
+- 📦 **One dependency** — a jar of about 600 KB with all parsers, on any platform
+  with a JVM.
+- 🧩 **[File by file](doc/readers.md)** — each file is read on its own and gives
+  plain data. Keep it, and read only what changes.
+- 🌳 **[The syntax, too](doc/interpreter.md)** — the parsed tree as nested maps.
+  With it we wrote an interpreter for a subset of Python, in one file.
+
+Part of the [replikativ](https://github.com/replikativ) ecosystem.
+[Geschichte](https://github.com/replikativ/geschichte) indexes the history of
+Git repositories; lesart began there as its reader for Python.
+
+## Installation
 
 ```clojure
-org.replikativ/lesart {:mvn/version "0.1.…"}
+org.replikativ/lesart {:mvn/version "VERSION"}   ; see the Clojars badge
 ```
+
+From a local checkout, for development:
+
+```clojure
+org.replikativ/lesart {:local/root "../lesart"}
+```
+
+## Five-minute example
 
 ```clojure
 (require '[lesart.core :as lesart])
 
 (def project (lesart/directory "path/to/project"))
+```
+
+Take a project with a class in `src/app/model.py`, a function
+`def load() -> list[Task]` in `src/app/store.py`, and this test:
+
+```python
+from app.store import load
+
+def test_run():
+    for task in load():
+        task.run()
+```
+
+Nothing in the test mentions `Task`, but the source tells what `task` is:
+
+```clojure
+(lesart/uses project "app.model.Task.run")
+;; => [{:path "tests/test_app.py" :line 5 :column 14 :in "test_run"}]
 
 (lesart/definitions project "app.model.Task.run")
-;; => [{:path "src/app/model.py" :line 12 :column 5 :kind :method :name "Task.run" :text "def run(self): …" …}]
-
-(lesart/uses project "app.model.Task.run")
-;; => [{:path "tests/test_app.py" :line 6 :column 14 :in "test_run"}]
+;; => [{:path "src/app/model.py" :line 2 :column 5 :kind :method :role :callable
+;;      :name "Task.run" :text "def run(self):\n        ..." …}]
 
 (lesart/meanings project "app.Task")   ; where a package has it from
 ;; => #{"app.model.Task"}
 ```
 
-`directory` leaves out hidden directories and those of dependencies and builds.
-For anything else, like the files of a commit, there is
-`(lesart/project paths read)`, where `(read path)` returns the bytes of a file.
-
-A thing is called what others import it by:
-
-| | |
-|---|---|
-| Python | `app.model.Task.run` |
-| TypeScript, JavaScript | `src/app/model.Task.run`, the path of the module and what is in it |
-| Go | `example.org/app/model.Task.Run` |
-| Java | `org.acme.Task.run`; overloads share theirs |
-| Rust | `the_app.model.Task.run` |
-
-For this it looks into `go.mod`, `Cargo.toml`, `tsconfig.json` with its `paths`,
-`package.json`, and for where a `pyproject.toml` is. See
-`(doc lesart.core/readers)` and the `reader` of each language to say it yourself.
-
-### File by file
-
-To keep an index, read each file once and store what comes of it. That is what
-[Geschichte](https://github.com/replikativ/geschichte) is to do for the history of a repository.
+All that was found is in `(:files project)`, to filter as you like. These are all
+types of a project, whatever its language calls them:
 
 ```clojure
-(def readers (lesart/readers settings))      ; one for each language
-((:read python-reader) "src/app/jobs.py" bytes)
-;; => {:ns "app.jobs" :forms [{:kind :function :name "start" :defines #{"app.jobs.start"}
-;;                             :uses #{"app.store.load().run"} :aliases #{} :text "…"} …]}
+(for [[path {:keys [forms]}] (:files project), form forms
+      :when (= :type (:role form))]
+  [path (:line form) (:name form)])
+;; => (["src/app/model.py" 1 "Task"])
 ```
 
-What a file cannot know, as what `load` returns, is said by the `:aliases` of
-another: `["app.store.load()*" "app.model.Task*"]`. `lesart.alias/resolve-name`
-puts them together.
+`directory` leaves out hidden directories and those of dependencies and builds.
+For other files, like those of a commit, use `(lesart/project paths read)`, where
+`(read path)` returns the bytes of one.
+
+### What things are called
+
+By what others import them as:
+
+| Language | Name |
+|---|---|
+| Python | `app.model.Task.run` |
+| TypeScript, JavaScript | `src/app/model.Task.run` — the path of the module, then what is in it |
+| Go | `example.org/app/model.Task.Run` |
+| Java | `org.acme.Task.run` — overloads share theirs |
+| Rust | `the_app.model.Task.run` |
+
+lesart looks into `go.mod`, `Cargo.toml`, `tsconfig.json`, `package.json` and for
+`pyproject.toml` to know them. [Readers](doc/readers.md) has the details.
 
 ## How good is it?
 
-It is not a type checker. It follows scopes, imports, annotations, assignments,
-loops, callbacks and what functions return. Where the source does not say what
-something is, it does not guess, and the use is missing. So "no uses" is a hint
-and no proof.
+The share of references to a project's own definitions that lead to where the
+compiler, or for Python and Rust the usual tool, says:
 
-This is the share of references to a project's own definitions that lead to where
-the tool in the second column says. These projects were also used to find mistakes, so expect
-somewhat less elsewhere.
+| | names | methods and fields |
+|---|---|---|
+| Go | 100% | 99.2–99.6% |
+| Java | 99.4–99.7% | 99.1–99.9% |
+| Python | 99.7% | 95.3% |
+| TypeScript | 98.6–100% | 84.9–95.4% |
+| Rust | 85.9–96.3% | 76.1–97.2% |
 
-| | compared with | project | names | methods and fields |
-|---|---|---|---|---|
-| Go | go/types | GitHub CLI | 100% | 99.2% |
-| | | Caddy | 100% | 99.6% |
-| Java | javac | Gson | 99.7% | 99.9% |
-| | | jsoup | 99.4% | 99.1% |
-| | | Commons Lang | 99.5% | 99.1% |
-| Python | Jedi | Harbor | 99.7% | 95.3% |
-| TypeScript | tsc | Vue | 99.7% | 95.4% |
-| | | Hono | 100% | 93.1% |
-| | | Excalidraw | 98.6% | 84.9% |
-| Rust | rust-analyzer | ripgrep | 96.3% | 97.2% |
-| | | fd | 94.1% | 92.9% |
-| | | bat | 92.0% | 92.9% |
-| | | just | 85.9% | 76.1% |
+lesart is not a type checker and does not guess. What the source does not say is
+missing, so **no uses found is a hint and no proof**. See
+[Accuracy](doc/accuracy.md) for the projects, what is missed, and how to measure
+it yourself.
 
-Most of the rest is missing. A reference to something else than the tool says
-is below 0.5% but for Harbor (1.6% of the methods and fields, often an attribute
-that a subclass sets, too) and just (2% of the names).
+Projects of 100 to 600 files take 1 to 8 seconds on 12 threads.
 
-What to expect to be missing:
+## Example: a Python interpreter
 
-- Python: parameters without annotations, `getattr`, what is made at run time.
-- TypeScript: types that are computed from others, and `require`.
-- Java: overloads are one thing.
-- Rust: much of what is in macros, and `use x::*` of what has further ones.
+Finding references is one thing to do with a syntax tree. Running it is another:
+[dev/demo/python.clj](dev/demo/python.clj) is an interpreter for a subset of
+Python, with classes, closures, exceptions, comprehensions and f-strings.
 
-It takes 1 to 8 seconds for projects of 100 to 600 files on 12 threads, and half
-a second to start. [dev/compare](dev/compare) is what this was measured with.
+```console
+$ clojure -M:demo dev/demo/programs/primes.py
+[2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+IndexError: list index out of range (line 5)
+```
+
+A program reaches only what you give to it. Here Clojure hands it a module:
+
+```clojure
+(require '[demo.python :as python])
+
+(python/run "import shop
+for name, price in shop.prices().items():
+    print(f'{name:<6}{price * 1.05:>7.2f}')"
+            {:modules {"shop" (python/module "shop" {"prices" (fn [] (java.util.LinkedHashMap. {"tea" 4, "cake" 6}))})}})
+;; => {:out "tea      4.20\ncake     6.30\n"}
+```
+
+There are no files, no network and nothing of the JVM in it, and it stops after a
+number of steps:
+
+```clojure
+(python/run "while True: pass" {:steps 100000})
+;; => {:out "" :error "Too many steps"}
+```
+
+It is a demo and not in the jar. [Writing an interpreter](doc/interpreter.md)
+starts with one of 25 lines and explains how this one works.
+
+## Architecture
+
+```
+src/lesart/
+  core.clj          public API — directory/project, definitions, uses, meanings
+  project.clj       names of modules, from go.mod, Cargo.toml, tsconfig.json …
+  python.clj        a reader for each language: a file becomes forms, as data
+  typescript.clj
+  go.clj
+  java.clj
+  rust.clj
+  names.clj         scopes and types, for all readers but that of Python
+  alias.clj         names that stand for others, followed across files
+  tree_sitter.clj   text becomes a syntax tree
+  syntax.clj        helpers to read these
+resources/lesart/   the parsers, as WebAssembly
+build/tree-sitter/  how these are built
+dev/compare/        how the accuracy is measured
+dev/demo/           the interpreter
+```
+
+## Documentation
+
+- [Readers: names, forms, and keeping an index](doc/readers.md)
+- [Accuracy: what it finds and what it misses](doc/accuracy.md)
+- [Writing an interpreter](doc/interpreter.md)
+- [Measuring against compilers](dev/compare/README.md)
 
 ## Development
 
-```console
+```sh
 clojure -M:test
-clojure -M:ffix                  # format
-build/tree-sitter/build.sh       # the parsers, needs Zig: only to change their versions
+clojure -M:format               # check; -M:ffix to fix
+clojure -T:build jar
+build/tree-sitter/build.sh      # the parsers, needs Zig; only to change their versions
 ```
-
-`lesart.names` has the scopes and types for all languages but Python, whose
-reader came first and has its own. A reader for another language translates syntax
-to the nodes that are described there: see `lesart.go` for a short one.
-
-[dev/demo/python.clj](dev/demo/python.clj) is an interpreter for a subset of
-Python in one file, as an example of what else the syntax is good for:
-`clojure -M:demo dev/demo/programs/language.py`.
 
 ## License
 
-Copyright © 2026 Christian Weilbach and contributors. Apache License 2.0. The
-parsers have [licenses](resources/lesart/PARSERS-LICENSE) of their own (MIT).
+lesart is licensed under the [Apache License 2.0](LICENSE). The parsers have
+[licenses](resources/lesart/PARSERS-LICENSE) of their own (MIT).

@@ -32,3 +32,12 @@
     "'a'.getClass()" "AttributeError: 'str' object has no attribute 'getClass'"
     "print.call" "AttributeError: 'function' object has no attribute 'call'")
   (is (= "42\n" (:out (python/run "import host\nprint(host.ask('x') + 1)" {:modules {"host" (python/module "host" {"ask" (constantly 41)})}})))))
+
+(deftest the-guide
+  ;; doc/interpreter.md has an interpreter of its own, which should run.
+  (let [blocks (map second (re-seq #"(?s)```clojure\n(.*?)```" (slurp "doc/interpreter.md")))
+        code (some #(when (re-find #"defn evaluate" %) %) blocks)]
+    (binding [*ns* (create-ns 'lesart.guide)]
+      (refer-clojure)
+      (require '[lesart.tree-sitter :as tree-sitter])
+      (is (= {"x" 14 "y" 100} (load-string code))))))
