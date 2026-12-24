@@ -6,7 +6,8 @@
 
     Excel       cells, \"budget.xlsx#Sheet1!B3\", of kind `:value`, or `:formula`
                 with a text like \"=SUM(B1:B2)\"; and `:name`s of cells,
-                \"budget.xlsx#TaxRate\". Formulas use the cells and names in them.
+                \"budget.xlsx#TaxRate\". Formulas use the cells and names in them,
+                and a `:comment` the cell that it is on
     Word        `:section`s, \"report.docx#Heading\", with the text up to the next
                 heading; the `:document` before the first, \"report.docx\"; and
                 `:part`s like \"report.docx#comments\" or \"report.docx#footnotes\"
@@ -30,6 +31,8 @@
            [java.util.zip ZipEntry ZipException ZipFile]
            [javax.xml.stream XMLInputFactory XMLStreamConstants XMLStreamException
             XMLStreamReader]))
+
+(set! *warn-on-reflection* true)
 
 (def ^:private max-entries 10000)
 (def ^:private max-unpacked-bytes
@@ -168,13 +171,30 @@
                                                                  :content element))]
                (case tag "t" (content node) "tab" "\t" ("br" "cr") "\n" ""))))
 
+(def ^:private apart
+  "Elements of LibreOffice inside a paragraph that are not part of its text."
+  #{"annotation" "note" "tracked-changes" "ruby-text"})
+
+(defn- inside
+  "The outermost elements in `element` with a tag in `tags`, but not in what is
+  `apart` from it."
+  [element tags]
+  (mapcat (fn [node]
+            (cond (not (map? node)) nil
+                  (tags (:tag node)) [node]
+                  (apart (:tag node)) nil
+                  :else (inside node tags)))
+          (:content element)))
+
 (defn- relations
-  "`{id target}` of a part, with targets inside the package as full names."
-  [package part]
-  (let [[_ folder file] (re-matches #"(.*/)?([^/]+)" part)]
+  "`{id target}` of a part, with targets inside the package as full names. With
+  `types`, only those whose type ends with one of them."
+  [package part & types]
+  (let [[_ folder file] (re-matches #"(.*/)?([^/]*)" part)]
     (into {}
           (for [r (all package (str folder "_rels/" file ".rels") "Relationship")
-                :let [target (attribute r "Target")]]
+                :let [target (attribute r "Target")]
+                :when (or (nil? types) (some #(str/ends-with? (str (attribute r "Type")) (str "/" %)) types))]
             [(attribute r "Id")
              (cond (= "External" (attribute r "TargetMode")) target
                    (str/starts-with? target "/") (subs target 1)
@@ -202,8 +222,8 @@
       (form path (if name :section :document) name (str/join "\n" (map :text blocks))
             #{(if name (str path "#" name) path)} (into #{} (mapcat :uses) blocks)))))
 
-(defn- docx [path package]
-  (let [links (relations package "word/document.xml")
+(defn- docx [path package main]
+  (let [links (relations package main)
         heading? (into #{} (keep #(when (re-find #"(?i)^(heading \d|title$)" (str (attribute (child % "name") "val")))
                                     (attribute % "styleId")))
                        (all package "word/styles.xml" "style"))
@@ -211,10 +231,10 @@
                 {:heading? (and (= "p" tag)
                                 (some-> element (child "pPr") (child "pStyle") (attribute "val") heading?))
                  :text (if (= "tr" tag)
-                         (str/join " | " (map #(str/join "\n" (map text (descendants % "p"))) (children element "tc")))
+                         (str/join " | " (map #(str/join "\n" (map text (inside % #{"p"}))) (inside element #{"tc"})))
                          (text element))
                  :uses (keep #(links (attribute % :rel)) (descendants element "hyperlink"))})
-        blocks (elements package "word/document.xml" #{"p" "tr"} #(conj %1 (block %2)) [])]
+        blocks (elements package main #{"p" "tr"} #(conj %1 (block %2)) [])]
     (concat
      (sections path blocks)
      (for [[_ part name] (sort (keep #(re-matches #"(word/((?:header|footer)\d*|footnotes|endnotes|comments)\.xml)" %)
@@ -278,13 +298,25 @@
       (assoc :error (str "Only " (count kept) " of " (count cells) " cells: "
                          (if (= (count kept) (count shown)) "formulas and text" "the first formulas and text"))))))
 
+(defn- comments
+  "`{address text}` of what people wrote on the cells of a sheet, in one text with
+  the answers. A file with such a conversation has it as an old comment too."
+  [package part]
+  (let [read (fn [type tag line]
+               (reduce (fn [found element]
+                         (let [said (str/trim (line element))]
+                           (cond-> found (seq said) (update (attribute element "ref") #(if % (str % "\n" said) said)))))
+                       {} (mapcat #(all package % tag) (vals (relations package part type)))))]
+    (merge (read "comments" "comment" #(text (child % "text")))
+           (read "threadedComment" "threadedComment" #(content (child % "text"))))))
+
 (defn- add-cell [cells cell]
   (when (>= (count cells) (long max-cells)) (refuse! "Too many cells"))
   (conj cells cell))
 
-(defn- xlsx [complete? path package]
-  (let [part "xl/workbook.xml"
-        targets (relations package part)
+(defn- xlsx [complete? path package part]
+  (let [targets (relations package part)
+        sheets (all package part "sheet")
         strings (mapv text (all package "xl/sharedStrings.xml" "si"))
         cells (reduce
                (fn [cells sheet]
@@ -302,19 +334,22 @@
                                        (add-cell cells [name address kind text result])
                                        cells)))))
                              cells #{"row"})))
-               [] (all package part "sheet"))]
-    (workbook complete? path (map #(attribute % "name") (all package part "sheet")) cells
-              (for [name (all package part "definedName")
+               [] sheets)
+        names (for [name (all package part "definedName")
                     :when (not (or (= "1" (attribute name "hidden"))
                                    (str/starts-with? (attribute name "name") "_xlnm.")))]
-                [(attribute name "name") (content name)]))))
+                [(attribute name "name") (content name)])]
+    (update (workbook complete? path (map #(attribute % "name") sheets) cells names) :forms into
+            (for [sheet sheets
+                  [address said] (sort-by key (comments package (str (targets (attribute sheet :rel)))))
+                  :let [cell (str (attribute sheet "name") "!" address)]]
+              (form path :comment (str cell " comment") said #{(str path "#" cell "#comment")} #{(str path "#" cell)})))))
 
 ;; ---------------------------------------------------------------------------
 ;; PowerPoint
 
-(defn- pptx [path package]
-  (let [presentation "ppt/presentation.xml"
-        targets (relations package presentation)
+(defn- pptx [path package presentation]
+  (let [targets (relations package presentation)
         paragraphs (fn [part] (remove str/blank? (map text (all package part "p"))))]
     (for [slide (all package presentation "sldId")
           :let [part (str (targets (attribute slide :rel)))
@@ -329,10 +364,6 @@
 ;; ---------------------------------------------------------------------------
 ;; LibreOffice: OpenDocument
 
-(def ^:private apart
-  "Elements inside a paragraph that are not part of its text."
-  #{"annotation" "note" "tracked-changes" "ruby-text"})
-
 (defn- odf-text [element]
   (let [collect (fn collect [node]
                   (cond
@@ -344,17 +375,6 @@
                             "line-break" "\n"
                             (apply str (map collect (:content node))))))]
     (apply str (map collect (:content element)))))
-
-(defn- inside
-  "The outermost elements in `element` with a tag in `tags`, but not in what is
-  `apart` from it."
-  [element tags]
-  (mapcat (fn [node]
-            (cond (not (map? node)) nil
-                  (tags (:tag node)) [node]
-                  (apart (:tag node)) nil
-                  :else (inside node tags)))
-          (:content element)))
 
 (defn- odf-paragraphs [element] (map odf-text (inside element #{"p" "h"})))
 
@@ -495,12 +515,18 @@
     (fn [^ZipFile zip]
       (let [parts (parts zip)
             package {:zip zip :parts parts :entries (entries zip) :left (volatile! max-unpacked-bytes)}
-            result (condp #(entry %2 %1) package
-                     "xl/workbook.xml" (xlsx complete? path package)
-                     "word/document.xml" {:forms (vec (docx path package))}
-                     "ppt/presentation.xml" {:forms (vec (pptx path package))}
-                     "mimetype" (open-document complete? path package)
-                     (refuse! "Not an Office file"))]
+            main (or (some #(when (entry package %) %) ["xl/workbook.xml" "word/document.xml" "ppt/presentation.xml"])
+                     ;; Some programs write "word/document2.xml".
+                     (first (vals (relations package "" "officeDocument"))))
+            result (cond
+                     (and main (entry package main))
+                     (condp #(str/starts-with? %2 %1) (part-key main)
+                       "xl/" (xlsx complete? path package main)
+                       "word/" {:forms (vec (docx path package main))}
+                       "ppt/" {:forms (vec (pptx path package main))}
+                       (refuse! "Not an Office file"))
+                     (entry package "mimetype") (open-document complete? path package)
+                     :else (refuse! "Not an Office file"))]
         (assoc result :ns path :parts parts)))))
 
 (defn reader
@@ -509,7 +535,7 @@
                   only, up to that number, and an `:error` that says so"
   ([] (reader nil))
   ([{:keys [every-cell?]}]
-   {:name :office :version 5
+   {:name :office :version 6
     :extensions #{"docx" "docm" "dotx" "dotm" "xlsx" "xlsm" "xltx" "xltm"
                   "pptx" "pptm" "potx" "potm" "ppsx" "ppsm"
                   "odt" "ott" "ods" "ots" "odp" "otp"}

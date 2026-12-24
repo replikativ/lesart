@@ -2,7 +2,9 @@
   (:require [borkdude.gh-release-artifact :as gh]
             [clojure.string :as str]
             [clojure.tools.build.api :as b]
-            [deps-deploy.deps-deploy :as deploy]))
+            [deps-deploy.deps-deploy :as deploy])
+  (:import [java.nio.file Path]
+           [run.endive.build.time.compiler Config Generator]))
 
 (def lib 'org.replikativ/lesart)
 (def class-dir "target/classes")
@@ -22,6 +24,22 @@
 (defn clean [_]
   (b/delete {:path "target"}))
 
+(defn- parsers
+  "Compile the parsers to classes, so that this is not done where they are used:
+  it takes time there, and a native image cannot. Their module stays, as a
+  resource without the code."
+  []
+  (let [path #(Path/of % (make-array String 0))
+        generator (Generator. (-> (Config/builder)
+                                  (.withWasmFile (path "resources/lesart/parsers.wasm"))
+                                  (.withName "lesart.parsers.Parsers")
+                                  (.withTargetClassFolder (path class-dir))
+                                  (.withTargetWasmFolder (path class-dir))
+                                  .build))]
+    ;; Fails if there is a function that it cannot compile.
+    (.generateMetaWasm generator (.generateResources generator))
+    (b/delete {:path (str class-dir "/lesart/parsers.wasm")})))
+
 (defn jar [_]
   (let [v (version)]
     (b/write-pom {:class-dir class-dir
@@ -31,6 +49,7 @@
                   :basis @basis
                   :src-dirs ["src"]})
     (b/copy-dir {:src-dirs ["src" "resources"] :target-dir class-dir})
+    (parsers)
     (b/jar {:class-dir class-dir :jar-file (jar-path)})
     (println (jar-path))))
 

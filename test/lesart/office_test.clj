@@ -143,6 +143,35 @@
            (map (juxt :kind :name :text :defines) (:forms (read-file "r.docx" bytes)))))
     (is (= #{"https://example.org/x"} (:uses ((by-name (read-file "r.docx" bytes)) "Sources"))))))
 
+(deftest comments-refer-to-their-cells
+  (let [relation (fn [id type target]
+                   (str "<Relationship Id='" id "' Type='" relationships "/" type "' Target='" target "'/>"))
+        file (budget 0.19 {:parts {"xl/worksheets/_rels/s0.xml.rels"
+                                   (str "<Relationships>" (relation "c" "comments" "../comments1.xml")
+                                        (relation "t" "threadedComment" "../threadedComments/t1.xml") "</Relationships>")
+                                   "xl/comments1.xml"
+                                   (str "<comments><commentList>"
+                                        "<comment ref='A1'><text><r><t>Ada: </t></r><r><t>from 2027?</t></r></text></comment>"
+                                        "<comment ref='B1'><text><t>[Threaded comment] Your version of Excel</t></text></comment>"
+                                        "</commentList></comments>")
+                                   "xl/threadedComments/t1.xml"
+                                   (str "<ThreadedComments><threadedComment ref='B1'><text>Why 19%?</text></threadedComment>"
+                                        "<threadedComment ref='B1'><text>It is the law.</text></threadedComment></ThreadedComments>")}})
+        forms (:forms ((:read (office/reader)) "b.xlsx" file))]
+    (is (= [["Assumptions!A1 comment" "Ada: from 2027?" #{"b.xlsx#Assumptions!A1"}]
+            ["Assumptions!B1 comment" "Why 19%?\nIt is the law." #{"b.xlsx#Assumptions!B1"}]]
+           (map (juxt :name :text :uses) (filter #(= :comment (:kind %)) forms))))))
+
+(deftest cells-in-content-controls
+  (let [cell (fn [text] (str "<w:tc>" (p text) "</w:tc>"))
+        file (document (str "<w:tbl><w:tr><w:sdt><w:sdtContent>" (cell "Title") "</w:sdtContent></w:sdt>" (cell "Date") "</w:tr></w:tbl>"))]
+    (is (= ["Title | Date"] (map :text (:forms ((:read (office/reader)) "d.docx" file)))))))
+
+(deftest documents-under-another-name
+  (let [file (package {"_rels/.rels" (str "<Relationships><Relationship Id='a' Type='" relationships "/officeDocument' Target='/word/document2.xml'/></Relationships>")
+                       "word/document2.xml" (str "<w:document xmlns:w='w'><w:body>" (p "Text") "</w:body></w:document>")})]
+    (is (= ["Text"] (map :text (:forms ((:read (office/reader)) "d.docx" file)))))))
+
 (deftest presentations
   (let [slide (fn [text] (str "<p:sld xmlns:p='p' xmlns:a='a'><a:p><a:r><a:t>" text "</a:t></a:r></a:p></p:sld>"))
         bytes (package {"ppt/presentation.xml" (str "<p:presentation xmlns:p='p' xmlns:r='" relationships "'><p:sldIdLst>"

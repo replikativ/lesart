@@ -41,6 +41,8 @@
            [org.apache.pdfbox.pdmodel.interactive.form PDSignatureField PDTerminalField]
            [org.apache.pdfbox.text PDFTextStripper TextPosition]))
 
+(set! *warn-on-reflection* true)
+
 ;; Files may come from anyone.
 (def ^:private max-pages 5000)
 (def ^:private max-characters 20000000)

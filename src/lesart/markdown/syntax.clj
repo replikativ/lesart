@@ -9,7 +9,7 @@
   (:require [clj-yaml.core :as yaml]
             [hasch.core :as hasch]
             [lesart.markdown.math :as math])
-  (:import [com.vladsch.flexmark.parser InlineParserFactory Parser]
+  (:import [com.vladsch.flexmark.parser InlineParserFactory Parser Parser$Builder]
            [com.vladsch.flexmark.parser.core ReferencePreProcessorFactory]
            [com.vladsch.flexmark.parser.internal CommonmarkInlineParser]
            [com.vladsch.flexmark.ast Heading Text HtmlEntity Code FencedCodeBlock IndentedCodeBlock Link LinkRef Image ImageRef Reference OrderedList]
@@ -22,6 +22,8 @@
            [com.vladsch.flexmark.util.ast Node]
            [java.nio ByteBuffer CharBuffer]
            [java.nio.charset CodingErrorAction StandardCharsets]))
+
+(set! *warn-on-reflection* true)
 
 (def max-source-bytes 2097152)
 (def max-syntax-nodes 20000)
@@ -46,16 +48,16 @@
               (proxy-super parseLinkDestination))))))))
 
 (defn- parser ^Parser []
-  (-> (Parser/builder)
-      (.extensions [(TablesExtension/create) (TaskListExtension/create)
-                    (StrikethroughExtension/create) (FootnoteExtension/create)
-                    (WikiLinkExtension/create) (math/extension)])
+  (-> ^Parser$Builder (Parser/builder)
+      ^Parser$Builder (.extensions [(TablesExtension/create) (TaskListExtension/create)
+                                    (StrikethroughExtension/create) (FootnoteExtension/create)
+                                    (WikiLinkExtension/create) (math/extension)])
       (.customInlineParserFactory inline-parser-factory)
       ;; With another inline parser, Flexmark leaves out reference definitions.
       (.paragraphPreProcessorFactory (ReferencePreProcessorFactory.))
       (.set WikiLinkExtension/LINK_FIRST_SYNTAX true)
       (.set WikiLinkExtension/ALLOW_ANCHORS true)
-      (.set WikiLinkExtension/IMAGE_LINKS true)
+      ^Parser$Builder (.set WikiLinkExtension/IMAGE_LINKS true)
       (.build)))
 
 (defn- invalid! [message]

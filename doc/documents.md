@@ -48,9 +48,9 @@ What documents say about code is found with the code. When a README has
 (lesart/uses project "app.model.Task.run")
 ;; => [{:path "README.md" :line 3 :column 1 :in "App"} …]
 
-(lesart/uses project "src/app/model.py")     ; links to a file
+(lesart/uses project "doc/guide.md")         ; links to a file, wiki links too
 (lesart/uses project "doc/guide.md#use")     ; links to a section
-(lesart/uses project "[[plan]]")             ; wiki links to a note
+(lesart/uses project "[[plan]]")             ; the same for a note called Plan
 ```
 
 Names count when inline code has them in full, `` `app.Task.run` `` and not
@@ -63,9 +63,9 @@ Names count when inline code has them in full, `` `app.Task.run` `` and not
 | `:property` | of the YAML at the top, `"notes/plan.md#property-status"` |
 
 A section also has the names by which links go to it, `"doc/guide.md#use"` or
-Obsidian's `"notes/plan.md#^block-id"`. Wiki links stay as they are written, in
-lower case: two notes in different directories can both be `"[[plan]]"`, only one
-is `"[[projects/plan]]"`.
+Obsidian's `"notes/plan.md#^block-id"`. Wiki links are names in lower case that
+stand for a note: `"[[plan]]"` for all that are called so in any directory, and
+`"[[projects/plan]]"` for one. `meanings` tells which.
 
 ### The syntax, and edits
 
@@ -102,7 +102,7 @@ The revision makes sure that an edit is of the text it was made for.
 
 | | `:kind` |
 |---|---|
-| Spreadsheets | `:value` and `:formula` for cells, `:name` for names of cells |
+| Spreadsheets | `:value` and `:formula` for cells, `:name` for names of cells, `:comment` for what is written on an Excel cell, which it `:uses` |
 | Texts | `:section`, `:document` for what is before the first heading, `:part` for comments, footnotes, headers |
 | Slides | `:slide`, with its notes |
 
