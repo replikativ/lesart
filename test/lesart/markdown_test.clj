@@ -8,6 +8,11 @@
 (defn- read-text [path & lines] ((:read (markdown/reader)) path (->bytes (str/join "\n" lines))))
 (defn- named [file name] (first (filter #(= name (:name %)) (:forms file))))
 
+(defn- names
+  "What a form defines, and what stands for that."
+  [{:keys [defines aliases]}]
+  (into defines (map first) aliases))
+
 (deftest sections-and-their-names
   (let [file (read-text "notes/Plan.md"
                         "Before." "" "# The `diff` *function* of [x](y.md)" "One." "- Claim ^c-1" ""
@@ -25,9 +30,10 @@
             #{"notes/Plan.md#Same" "notes/Plan.md#same" "[[plan#same]]"}
             #{"notes/Plan.md#Same" "notes/Plan.md#same-1" "[[plan#same-1]]"}
             #{"notes/Plan.md#Costs?" "notes/Plan.md#costs" "[[plan#costs]]" "notes/Plan.md#^t-1" "[[plan#^t-1]]"}]
-           (map :defines (:forms file)))))
+           (map names (:forms file))))
+    (is (= [["[[plan#same-1]]" "notes/Plan.md#same-1"]] (:aliases (nth (:forms file) 3)))))
   (testing "an empty file and one with other line ends"
-    (is (= [#{"a.md" "[[a]]"}] (map :defines (:forms (read-text "a.md" "")))))
+    (is (= [#{"a.md" "[[a]]"}] (map names (:forms (read-text "a.md" "")))))
     (is (= ["A" "B"] (map :name (rest (:forms (read-text "a.md" "\uFEFF# A\r\nx\r\n\r\n# B\r\n"))))))))
 
 (deftest links-and-code-are-used
@@ -49,7 +55,7 @@
     (is (= #{"a.md#property-status"} (:defines (named file "status"))))
     (is (= #{"[[people/sam]]"} (:uses (named file "owner"))))
     (is (named file "7"))
-    (is (= [#{"a.md" "[[a]]" "[[the plan]]"} "Text"] ((juxt :defines :text) (first (:forms file))))))
+    (is (= [#{"a.md" "[[a]]" "[[the plan]]"} "Text"] ((juxt names :text) (first (:forms file))))))
   (testing "what is not valid is kept as text"
     (let [file (read-text "a.md" "---" "a: [" "---" "# Text")]
       (is (= "Properties are no valid YAML" (:error file)))
@@ -83,7 +89,9 @@
         "what a document names is found by where it is defined")
     (is (= [{:path "README.md" :line 3 :column 24 :in "App"}] (lesart/uses project "src/app/model.py")))
     (is (= [{:path "README.md" :line 3 :column 55 :in "App"}] (lesart/uses project "doc/guide.md#use")))
-    (is (= [{:path "doc/guide.md" :line 5 :column 1 :in "Use"}] (lesart/uses project "[[readme]]")))
+    (is (= [{:path "doc/guide.md" :line 5 :column 1 :in "Use"}]
+           (lesart/uses project "[[readme]]") (lesart/uses project "README.md")))
+    (is (= [#{"README.md"} #{"[[gone]]"}] (map #(lesart/meanings project %) ["[[readme]]" "[[gone]]"])))
     (is (= [["doc/guide.md" 4 1 :section]] (map (juxt :path :line :column :role) (lesart/definitions project "doc/guide.md#use"))))
     (is (= ["src/app/__init__.py" "src/app/model.py"] (keys (:files (lesart/project (keys files) read)))) "only when asked for")
     (is (thrown-with-msg? Exception #"No reader for :word" (lesart/project (keys files) read {:formats [:word]})))))

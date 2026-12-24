@@ -4,6 +4,8 @@
             [lesart.tree-sitter :as tree-sitter])
   (:import [java.nio.charset StandardCharsets]))
 
+(set! *warn-on-reflection* true)
+
 (def ^:dynamic *text* nil)
 
 (defn text ^String [{:keys [from to] :as node}] (when node (subs *text* from to)))

@@ -5,6 +5,8 @@
   (:require [clojure.string :as str])
   (:import [java.util TreeMap]))
 
+(set! *warn-on-reflection* true)
+
 (def ^:private max-range-cells
   "A larger range is used as one name, \"Sheet1!A1:A9999\"."
   500)

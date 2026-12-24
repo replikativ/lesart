@@ -12,12 +12,12 @@
 
   A section also defines \"notes/plan.md#^id\" for each block with an Obsidian
   anchor in it, and its heading as links spell it, \"notes/plan.md#open-questions\".
-  A file defines what wiki links may call it, in lower case: \"[[plan]]\",
-  \"[[notes/plan]]\", and its aliases.
+  Wiki links stand for these, see `lesart.alias`. What they may call a file is in
+  lower case: \"[[plan]]\", \"[[notes/plan]]\", and the aliases of the note.
 
   Forms use what they link to: \"notes/budget.xlsx\" or \"notes/other.md#costs\" for
-  links with a path, \"[[plan]]\" or \"[[plan#costs]]\" for wiki links. Which file a
-  wiki link means is not decided here: two files may define \"[[plan]]\". They also
+  links with a path, \"[[plan]]\" or \"[[plan#costs]]\" for wiki links, which stand for
+  several files if these have the same name. They also
   use what inline code names in full, like `app.model.Task.run`, `load.all()` or
   `lesart.core/uses`, and have its `:keywords`, like `:lesart.core/files`."
   (:require [clj-yaml.core :as yaml]
@@ -29,6 +29,8 @@
            [java.nio.charset CharacterCodingException]
            [java.nio.file InvalidPathException Path]
            [java.util.regex Pattern]))
+
+(set! *warn-on-reflection* true)
 
 (def ^:private max-nodes 200000)
 
@@ -106,7 +108,8 @@
   (let [found (descendants-of nodes)
         code (filter #(= :Code (:kind %)) found)
         base (last (notes path))]
-    {:defines (into #{} (mapcat #(vector (str path "#" %) (wiki (str base "#" %)))) (block-anchors source found))
+    {:defines (into #{} (map #(str path "#" %)) (block-anchors source found))
+     :aliases (vec (for [anchor (block-anchors source found)] [(wiki (str base "#" anchor)) (str path "#" anchor)]))
      :references (vec (sort (concat
                              (for [{:keys [from kind target] :as link} (markdown/link-references {:nodes nodes})
                                    name (if (= :link kind) (some-> (link-use path target) vector) (wiki-uses path link))]
@@ -114,9 +117,10 @@
                              (for [{:keys [from literal]} code :let [name (named-in-code literal)] :when name] [from name]))))
      :keywords (into #{} (comp (map :literal) (filter #(re-matches #":[a-zA-Z][\w.-]*/[a-zA-Z][\w.*+!?<>='-]*" %)) (map edn/read-string)) code)}))
 
-(defn- form [path kind name at text {:keys [defines references keywords]}]
+(defn- form [path kind name at text {:keys [defines references keywords aliases]}]
   {:ns path :kind kind :role (alias/role kind) :name name :text text :defines (set defines)
-   :uses (into #{} (map second) references) :keywords (set keywords) :at at :references (vec references)})
+   :uses (into #{} (map second) references) :keywords (set keywords) :aliases (vec aliases)
+   :at at :references (vec references)})
 
 (defn- properties [path {:keys [raw value-from properties]}]
   (for [[key value] properties
@@ -143,7 +147,7 @@
       (fn [[seen forms] [heading nodes next-heading]]
         (let [at (if heading (:from heading) from)
               text (str/trimr (subs source at (if next-heading (:from next-heading) (count source))))
-              {:keys [defines] :as content} (content path source nodes)]
+              {:keys [defines aliases] :as content} (content path source nodes)]
           (if heading
             (let [name (plain heading)
                   slug (slug name)
@@ -152,8 +156,9 @@
                   link (if (pos? n) (str slug "-" n) slug)]
               [(assoc seen slug (inc n))
                (conj forms (form path :section name at text
-                                 (assoc content :defines (into defines [(str path "#" name) (str path "#" link)
-                                                                        (wiki (str base "#" link))]))))])
+                                 (assoc content
+                                        :defines (into defines [(str path "#" name) (str path "#" link)])
+                                        :aliases (conj aliases [(wiki (str base "#" link)) (str path "#" link)]))))])
             [seen (conj forms (form path :document nil at (str/triml text) content))])))
       [{} []]
       (map vector starts pieces (concat (rest starts) [nil]))))))
@@ -179,7 +184,9 @@
     (cond->
      {:ns path
       ;; Always there, for what links to the file.
-      :forms (-> [(update document :defines into (cons path (map wiki (concat (notes path) (map note aliases)))))]
+      :forms (-> [(-> document
+                      (update :defines conj path)
+                      (update :aliases into (map #(vector (wiki %) path)) (concat (notes path) (map note aliases))))]
                  (into (if (and frontmatter (nil? found) (pos? (long (:to frontmatter))))
                          ;; Not valid, but it may still change.
                          [(form path :property nil (:value-from frontmatter) (str/trim (:raw frontmatter)) {:defines [(str path "#properties")]})]
@@ -196,5 +203,5 @@
   "A reader of Markdown. It has no settings of its own."
   ([] (reader nil))
   ([{:keys [positions?]}]
-   {:name :markdown :version 3 :extensions #{"md" "markdown"} :max-bytes markdown/max-source-bytes
+   {:name :markdown :version 4 :extensions #{"md" "markdown"} :max-bytes markdown/max-source-bytes
     :read (partial read-markdown positions?)}))

@@ -8,6 +8,8 @@
            [com.vladsch.flexmark.util.ast Node Block Document]
            [com.vladsch.flexmark.util.sequence BasedSequence]))
 
+(set! *warn-on-reflection* true)
+
 (def max-expression-chars 8192)
 (def max-document-expressions 256)
 (def max-document-lookahead 1048576)
@@ -71,7 +73,7 @@
            (when (pos? @remaining)
              (let [input (.getInput parser) start (.getIndex parser)]
                (when-let [end (inline-end input start lookahead)]
-                 (let [chars (.subSequence input start end)]
+                 (let [chars (.subSequence input start (int end))]
                    (.flushTextNode parser)
                    (.appendNode parser (token chars (inc (.getStartOffset chars))
                                               (dec (.getEndOffset chars)) false))
@@ -100,10 +102,10 @@
     (loop [start content-from lines 0]
       (when (and (< start limit) (< lines 64))
         (when-let [{:keys [to next]} (line-span base start limit lookahead)]
-          (let [text (str (.subSequence base start to))]
+          (let [text (str (.subSequence base (int start) (int to)))]
             (cond
               (re-matches #" {0,3}\$\$[ \t]*" text)
-              {:chars (.subSequence base from to) :content-from content-from
+              {:chars (.subSequence base (int from) (int to)) :content-from content-from
                :content-to start :close-from start}
               (or (re-matches #"[ \t]*" text) (= next to)) nil
               :else (recur next (inc lines)))))))))

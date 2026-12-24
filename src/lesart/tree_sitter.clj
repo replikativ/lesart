@@ -9,21 +9,32 @@
            [java.util List]
            [java.util.concurrent ConcurrentLinkedQueue]
            [java.util.function Function]
-           [run.endive.compiler MachineFactoryCompiler]
            [run.endive.runtime ByteArrayMemory ExportFunction HostFunction ImportFunction ImportValues Instance
             Memory WasmFunctionHandle]
            [run.endive.wasm Parser WasmModule]
            [run.endive.wasm.types FunctionType ValType]))
 
+(set! *warn-on-reflection* true)
+
 (def ^:private languages {:python 0 :typescript 1 :tsx 2 :java 3 :go 4 :rust 5})
 
-(def ^:private program
-  "The module and what makes machines of it: compiled once, in half a second."
-  (delay
-    (with-open [in (io/input-stream (or (io/resource "lesart/parsers.wasm")
-                                        (throw (ex-info "The parsers are missing" {:type ::missing}))))]
-      (let [module (Parser/parse in)]
-        [module (MachineFactoryCompiler/compile ^WasmModule module)]))))
+(defn- module ^WasmModule [resource]
+  (with-open [in (io/input-stream (or (io/resource resource)
+                                      (throw (ex-info "The parsers are missing" {:type ::missing}))))]
+    (Parser/parse in)))
+
+(defmacro ^:private machines
+  "The module and what makes machines of it. The jar has the classes of these, see
+  `parsers` in build.clj, and the module without its code. In a checkout they are
+  compiled when they are first used, in half a second."
+  []
+  (if (io/resource "lesart/parsers/Parsers.meta")
+    `[(module "lesart/parsers/Parsers.meta")
+      (reify Function (apply [_# instance#] (lesart.parsers.ParsersMachine. ^Instance instance#)))]
+    `(let [module# (module "lesart/parsers.wasm")]
+       [module# (run.endive.compiler.MachineFactoryCompiler/compile module#)])))
+
+(def ^:private program (delay (machines)))
 
 (defn- unavailable
   "What the C library imports to write to files, which the parser never does."

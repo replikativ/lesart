@@ -15,6 +15,8 @@
   What is in a thing has its name and more, after one of the characters .([#"
   (:require [clojure.string :as str]))
 
+(set! *warn-on-reflection* true)
+
 (defn- boundary? [^String name i]
   (or (= i (.length name)) (<= 0 (.indexOf ".([#" (int (.charAt name i))))))
 
@@ -84,7 +86,7 @@
    :document :document
    :section :section :slide :section :page :section
    :property :value :field :value :formula :value :value :value :name :value
-   :part :part})
+   :part :part :comment :part})
 
 (defn role
   "What a `:kind` of form is in any format: a :module, :type, :callable, :value, or
