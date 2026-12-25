@@ -41,7 +41,7 @@
     [(gives ?n ?o) [?o :name "?"] [?n :load/base ?b] (at ?b ?o)]
     [(gives ?n ?o) [?o :name "?"] [?n :calls ?f] (at ?f ?o)]
     [(gives ?n ?v) [?n :decorated/node ?m] [?n :decorated/by ?f] [?u :name "?"] (at ?f ?u) (at ?m ?v)]
-    [(gives ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (offers ?e ?f ?x) (bound ?x ?v)]
+    [(gives ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d) (holds ?d ?f ?x) (bound ?x ?v)]
     [(gives ?s ?i) (makes ?s ?c) [?c :instance ?i]]
     [(gives ?s ?v) (target ?s ?g) (out ?g ?n) (gives ?n ?v)]
     ;; What it returns can also be a parameter of a function around it.
@@ -78,7 +78,7 @@
      (not [?x :class-method true]) [?x :binds ?v] [?v :self ?p]]
     [(receiver ?n ?p ?c) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?c) [?c :class true] (offers ?c ?f ?x)
      [?x :class-method true] [?x :binds ?v] [?v :self ?p]]
-    [(receiver ?n ?p ?o) [?n :super/class ?c] [?n :super/field ?f] [?n :super-self ?s] [?c :base ?b] (at ?b ?e) (offers ?e ?f ?x) [?x :binds ?v] [?v :self ?p] (at ?s ?o)]
+    [(receiver ?n ?p ?o) [?n :super/class ?c] [?n :super/field ?f] [?n :super-self ?s] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p] (at ?s ?o)]
     [(receiver ?n ?p ?i) [_ :calls ?n] (at ?n ?i) [?c :instance ?i] [?f :name "__call__"] (offers ?c ?f ?x) [?x :binds ?v] [?v :self ?p]]
     [(receiver ?s ?p ?i) (makes ?s ?c) [?c :instance ?i] [?f :name "__init__"] (offers ?c ?f ?x) [?x :binds ?v] [?v :self ?p]]
     [(receiver ?n ?p ?i) [?l :prefix/node ?n] [?l :prefix/base ?b] (at ?b ?i) [?c :instance ?i] [?l :prefix/of ?f] (offers ?c ?f ?x) [?x :binds ?v] [?v :self ?p]]
@@ -152,7 +152,7 @@
     ;; What Python calls to read `n`.
     [(read ?n ?c ?f ?i) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?i) [?c :instance ?i]]
     [(target ?n ?v) (read ?n ?c ?f _) (offers ?c ?f ?x) [?x :property true] [?x :binds ?v]]
-    [(target ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (offers ?e ?f ?x) [?x :property true] [?x :binds ?v]]
+    [(target ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d) (holds ?d ?f ?x) [?x :property true] [?x :binds ?v]]
     [(target ?n ?g) (read ?n ?c ?f _) (offers ?c ?f ?x) [?x :gets ?m] (at ?m ?g) [?g :label]]
     [(receiver ?n ?p ?i) (read ?n ?c ?f ?i) (offers ?c ?f ?x) [?x :gets ?m] (at ?m ?g) [?q :param/of ?g] [?q :param/index 0] [?q :param/node ?p]]
     [(read-by ?n ?v) (read ?n ?c ?f _) [?m :name "__get__"] (descriptor ?c ?f ?m _ ?v)]
@@ -194,7 +194,7 @@
 
     ;; What an instance of a class finds under a name, and other names that
     ;; Python tries for those that no class on the way up has.
-    [(offers ?c ?f ?x) (supplies ?c ?f ?d) (holds ?d ?f ?x)]
+    [(offers ?c ?f ?x) (supplies ?c ?f ?d) (holds ?d ?f ?x) (not [?x :abstract true])]
     [(offers ?c ?f ?x) [?f :falls-back ?g] (plain ?c ?f) (offers ?c ?g ?x)]
     [(plain ?c ?f) (looked-up ?f) [?c :class true] (not [?c :base]) (not-join [?c ?f] [?s :slot/of ?c] [?s :slot/field ?f]) (not [?c :stores ?f])]
     [(plain ?c ?f) [?c :base ?b] (at ?b ?e) (plain ?e ?f) (not-join [?c ?f] [?s :slot/of ?c] [?s :slot/field ?f]) (not [?c :stores ?f])]
@@ -245,7 +245,7 @@
         :return (add (id a) :returns (id b))
         :function (add (id a) :label (id b))
         :base (add (id a) :base (id c))
-        (:module :class :class-method :property :setter :hashing) (add (id a) op true)
+        (:module :class :class-method :property :setter :hashing :abstract) (add (id a) op true)
         :container (add (id a) :container true)
         :mapping (do (add (id a) :container true) (add (id a) :hashing true) (add (id a) :mapping true))
         :load (do (add (id a) :load/base (id b)) (add (id a) :load/field (id c)))

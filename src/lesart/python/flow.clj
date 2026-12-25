@@ -213,6 +213,7 @@
         body (:children (field inner "body"))]
     (if (type? inner "class_definition")
       (let [scope (scope env :class name body nil)
+            scope (assoc scope :protocol? (some #(re-matches #"((typing|typing_extensions|t)\.)?Protocol(\[[\s\S]*)?" (text-of file %)) (:children (field inner "superclasses"))))
             env' (assoc env :scopes (cons scope scopes))]
         (fact env :class name) (fact env :instance name (str name "()")) (fact env :new raw name)
         (doseq [variable (keys (:names scope))] (fact env :slot name variable (place scope variable)))
@@ -235,6 +236,9 @@
                                      :static? (and class (or (plain "staticmethod") (= "__new__" short)))
                                      :class-method? (and class (or (plain "classmethod") (#{"__init_subclass__" "__class_getitem__"} short)))})
           (fact env :new raw name)
+          (when (or (some #(re-matches #"(abc\.)?abstract(method|property)" (text-of file %)) decorators)
+                    (and (:protocol? around) (every? #(or (type? % "pass_statement" "comment") (and (type? % "expression_statement") (type? (first (:children %)) "string" "ellipsis"))) body)))
+            (fact env :abstract name))
           (when (and class (or (some #(re-matches #"(functools\.)?(cached_)?property|(abc\.)?abstractproperty" (text-of file %)) decorators) (= "getter" (second method))))
             (fact env :property name))
           (when (= "setter" (second method)) (fact env :setter name))))
