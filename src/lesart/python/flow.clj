@@ -17,7 +17,7 @@
 (def ^:private targets @#'python/targets)
 (def ^:private module-parts @#'python/module-parts)
 
-(declare value bind! run! annotate subscript-name store!)
+(declare narrowed value bind! run! annotate subscript-name store!)
 
 (defn- fact [env & fact] (vswap! (:facts env) conj! (vec fact)) nil)
 
@@ -130,7 +130,7 @@
         inner (update inner :names (fn [names] (reduce (fn [m p] (update m p #(into [{:kind :variable}] %))) names (map :name params))))
         at #(place inner %)
         self (when binds? (first (filter #(= :any (:kind %)) params)))
-        env' (cond-> (assoc env :scopes (cons inner scopes) :code name) (and class self) (assoc :self (at (:name self))))
+        env' (cond-> (assoc env :scopes (cons inner scopes) :code name :narrowed nil) (and class self) (assoc :self (at (:name self))))
         result (str name ":return")
         yields (if lambda? (nodes-in (field node "body") "yield") (mapcat #(nodes-in % "yield") body))
         returned (if (seq yields) (str name ":yields") result)
@@ -352,8 +352,6 @@
 
 (defn- async? [{:keys [file]} node] (boolean (re-find #"^async\b" (text-of file node))))
 
-(defn- between [{:keys [file]} a b] (str/trim (text-of file {:from (:to a) :to (:from b)})))
-
 (defn- subscript-name [{:keys [file]} nodes]
   (let [[a & more] nodes text (some->> a (text-of file))]
     (cond more "[]"
@@ -422,6 +420,37 @@
       ("heapq.heappop" "heapq.heappushpop") (let [e (load! env a "[]")] (calls-method env e "__lt__" e) (is e))
       nil)))
 
+(defn- between [{:keys [file]} a b] (str/trim (text-of file {:from (:to a) :to (:from b)})))
+
+(defn- either [env nodes]
+  (when-let [nodes (seq (remove nil? nodes))] (let [t (fresh env)] (doseq [n nodes] (assign env t n)) t)))
+
+(defn- narrowed
+  "The environment where `condition` was `held?`: `isinstance` tells which of the
+  values that a variable has are left. Not if `nodes` give it another one."
+  [{:keys [file scopes] :as env} condition held? & [nodes]]
+  (let [text #(text-of file %)
+        [a b :as parts] (:children condition)]
+    (case (:type condition)
+      "parenthesized_expression" (narrowed env a held? nodes)
+      "not_operator" (narrowed env a (not held?) nodes)
+      "boolean_operator" (if (= held? (= "and" (between env a b))) (narrowed (narrowed env a held? nodes) b held? nodes) env)
+      "call" (let [[x class & more] (remove #(type? % "comment") (:children (field condition "arguments")))
+                   v (when (and (= "isinstance" (text (field condition "function"))) class (empty? more) (nil? (variable scopes "isinstance")) (type? x "identifier"))
+                       (variable scopes (text x)))]
+               (if (or (nil? v) (contains? (bindings file nodes) (text x)))
+                 env
+                 (let [t (fresh env)]
+                   (fact env (if held? :only :except) t (get (:narrowed env) v v))
+                   (doseq [c (if (type? class "tuple") (:children class) [class])] (some->> (value env c) (fact env :class-of t)))
+                   (assoc-in env [:narrowed v] t))))
+      env)))
+
+(defn- leaves?
+  "Whether nothing after these statements runs once they did."
+  [nodes]
+  (some #(type? % "return_statement" "raise_statement" "continue_statement" "break_statement") nodes))
+
 (defn- super? [{:keys [file scopes]} node]
   (and (type? node "call") (= "super" (text-of file (field node "function"))) (nil? (variable scopes "super"))))
 
@@ -429,10 +458,10 @@
   "The place of the value of an expression, nil if there is nothing to know."
   [{:keys [file scopes module code] :as env} node]
   (let [of #(value env %) text #(text-of file %)
-        either (fn [nodes] (let [found (doall (keep of nodes))] (when (seq found) (let [t (fresh env)] (doseq [n found] (assign env t n)) t))))]
+        any (fn [nodes] (either env (mapv of nodes)))]
     (case (:type node)
       "identifier" (let [name (text node)]
-                     (or (variable scopes name)
+                     (or (when-let [v (variable scopes name)] (get (:narrowed env) v v))
                          (if (:star? file)
                            (do (fact env :new module module) (load! env module name))
                            (when-not (#{"None" "True" "False"} name) (fact env :new (str "?" name) "?") (str "?" name)))))
@@ -484,8 +513,9 @@
       "lambda" (let [name (lambda-name env) t (fresh env)] (function! env name node {}) (fact env :new t name) t)
       ("parenthesized_expression" "await") (last (map of (:children node)))
       "named_expression" (let [v (of (field node "value"))] (bind! env (field node "name") v) v)
-      "conditional_expression" (let [[a c b] (:children node)] (of c) (either [a b]))
-      "boolean_operator" (either (:children node))
+      "conditional_expression" (let [[a c b] (:children node)] (of c) (either env [(value (narrowed env c true) a) (value (narrowed env c false) b)]))
+      "boolean_operator" (let [[a b] (:children node)]
+                           (either env [(of a) (value (narrowed env a (not= "or" (between env a b))) b)]))
       "binary_operator" (let [[a b] (:children node) op (operators (between env a b)) l (of a) r (of b)]
                           (when (and (= "mod" op) (type? a "string" "concatenated_string"))
                             (let [ways (map (comp {"r" "__repr__", "a" "__repr__", "s" "__str__"} second) (re-seq #"%[-#0 +]*[\d*]*(?:\.[\d*]+)?([a-zA-Z])" (text a)))
@@ -527,7 +557,7 @@
                                                     nil))
                                           (:children node))) :mapping)
       ("list_comprehension" "set_comprehension" "dictionary_comprehension" "generator_expression") (comprehension env node)
-      "yield" (let [v (either (:children node)) from? (re-find #"^yield\s+from\b" (text node))]
+      "yield" (let [v (any (:children node)) from? (re-find #"^yield\s+from\b" (text node))]
                 (assign env (str code ":yield") (if from? (elements env v) v))
                 nil)
       "string" (do (doseq [i (typed node "interpolation")]
@@ -564,9 +594,6 @@
     nil nil
     nil))
 
-(defn- either [env nodes]
-  (when-let [nodes (seq (remove nil? nodes))] (let [t (fresh env)] (doseq [n nodes] (assign env t n)) t)))
-
 (defn- matches!
   "Bind what a pattern of `case` names of the value at `from`."
   [{:keys [file scopes] :as env} pattern from]
@@ -596,7 +623,7 @@
 (defn- run!
   "The facts of statements."
   [{:keys [file scopes module code] :as env} nodes]
-  (doseq [node nodes]
+  (when-let [[node & later] (seq nodes)]
     (let [of #(value env %) inner #(run! env %)
           truth (fn [n] (some-> n of (as-> v (calls-method env v "__bool__"))))]
       (case (:type node)
@@ -627,8 +654,18 @@
               (doseq [n (if (type? e "tuple") (:children e) [e])] (some->> (of n) (fact env :typed t)))
               (bind! env target t) (inner more))
             (inner (:children node))))
-        ("if_statement" "elif_clause" "while_statement")
-        (do (truth (field node "condition")) (inner (remove #(= "condition" (:field %)) (:children node))))
+        "if_statement"
+        (reduce (fn [env n]
+                  (let [condition (field n "condition") body (if (type? n "else_clause") n (field n "consequence"))]
+                    (some-> condition (->> (value env)) (as-> v (calls-method env v "__bool__")))
+                    (run! (if condition (narrowed env condition true [body]) env) (if (type? n "else_clause") (:children n) [body]))
+                    (if condition (narrowed env condition false) env)))
+                env (cons node (filter #(= "alternative" (:field %)) (:children node))))
+        "while_statement"
+        (let [condition (field node "condition")]
+          (truth condition)
+          (run! (narrowed env condition true [(field node "body")]) [(field node "body")])
+          (inner (filter #(= "alternative" (:field %)) (:children node))))
         ("import_statement")
         (doseq [n (filter #(= "name" (:field %)) (:children node))]
           (if (type? n "aliased_import")
@@ -663,7 +700,11 @@
         ("expression_statement" "block" "else_clause" "finally_clause" "try_statement" "module" "assert_statement"
                                 "print_statement" "format_specifier")
         (inner (:children node))
-        (of node)))))
+        (of node))
+      (recur (if (and (type? node "if_statement") (nil? (field node "alternative")) (leaves? (:children (field node "consequence"))))
+               (narrowed env (field node "condition") false later)
+               env)
+             later))))
 
 (defn facts
   "The facts of a file."

@@ -10,7 +10,7 @@
                      :slot/of :slot/field :slot/node :store/base :store/field :store/node
                      :arg/site :arg/node :keyword/site :keyword/name :keyword/node
                      :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
- :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :field/of :field/name :field/key
+ :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :only :except :class-of :field/of :field/name :field/key
                      :label]]
               [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
             {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))
@@ -47,6 +47,24 @@
     ;; What it returns can also be a parameter of a function around it.
     [(gives ?s ?v) (target ?s ?g) (out ?g ?p) [?p :parameter-of ?f] [?g :label ?l] (not [?f :label ?l]) (at ?p ?v)]
     [(gives ?n ?o) [?n :joins ?m] (at ?m ?o) [?o :container true]]
+    ;; What is left of a variable after `isinstance`.
+    [(gives ?t ?o) [?t :only ?x] (at ?x ?o) [?c :instance ?o] [?t :class-of ?k] (names ?k ?d) (is-a ?c ?d)]
+    [(gives ?t ?o) [?t :only ?x] (at ?x ?o) [?t :class-of ?k] (not (names ?k _)) (not [?k :builtin true])]
+    [(gives ?t ?o) [?t :only ?x] (at ?x ?o) [?t :class-of ?k] [?k :builtin true] (not [_ :instance ?o])]
+    [(gives ?t ?o) [?t :only ?x] (at ?x ?o) [?t :class-of ?k] [?k :builtin true] [?c :instance ?o] (loose ?c)]
+    [(gives ?t ?o) [?t :only _] [?o :name "?"]]
+    [(gives ?t ?o) [?t :except ?x] (at ?x ?o) (not-join [?t ?o] [?t :class-of ?k] (names ?k ?d) [?c :instance ?o] (is-a ?c ?d))]
+    ;; Classes by what the source says, without a look at what is where.
+    [(names ?p ?c) [?p :new ?c] [?c :class true]]
+    [(names ?p ?m) [?p :new ?m] [?m :module true]]
+    [(names ?p ?m) [?p :import ?m] [?m :module true]]
+    [(names ?p ?c) [?p :assign ?q] (names ?q ?c)]
+    [(names ?p ?c) [?p :from/module ?m] [?p :from/name ?f] [?s :slot/of ?m] [?s :slot/field ?f] [?s :slot/node ?q] (names ?q ?c)]
+    [(names ?p ?c) [?p :load/base ?b] [?p :load/field ?f] (names ?b ?m) [?s :slot/of ?m] [?s :slot/field ?f] [?s :slot/node ?q] (names ?q ?c)]
+    [(is-a ?c ?d) [?c :instance ?i] [?d :instance ?i]]
+    [(is-a ?c ?d) [?c :base ?b] (names ?b ?e) (is-a ?e ?d)]
+    [(loose ?c) [?c :base ?b] (not (names ?b _))]
+    [(loose ?c) [?c :base ?b] (names ?b ?e) (loose ?e)]
     ;; getattr with a name of which only the start is known.
     [(gives ?n ?v) [?l :prefix/node ?n] [?l :prefix/base ?b] (at ?b ?o) [?l :prefix/of ?f] (has ?o ?f ?v)]
 
@@ -221,7 +239,7 @@
     (doseq [m container-methods] (id (:name m)))
     (doseq [[op a b c d] facts]
       (case op
-        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial :joins :raises)
+        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial :joins :raises :only :except :class-of)
         (add (id a) op (id b))
         :call (add (id a) :calls (id b))
         :return (add (id a) :returns (id b))
@@ -251,6 +269,7 @@
     ;; what is stored under an unknown key can be under any that is read
     (let [read (into #{} (keep (fn [[op _ _ c]] (when (= :load op) c))) facts)]
       (doseq [[^String name n] @ids]
+        (when (#{"?str" "?int" "?float" "?bool" "?bytes" "?bytearray" "?complex" "?list" "?tuple" "?dict" "?set" "?frozenset"} name) (add n :builtin true))
         (when (.startsWith name "[") (add n :index true) (add n :special true))
         (when (re-matches #"__\w+__" name) (add n :special true)))
       (doseq [[name n] @ids :when (re-matches #"(?s)\[('.*'|\d+)\]" name)]
