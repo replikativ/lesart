@@ -10,56 +10,72 @@
                      :slot/of :slot/field :slot/node :store/base :store/field :store/node
                      :arg/site :arg/node :keyword/site :keyword/name :keyword/node
                      :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
- :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee
+ :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of
                      :setter/of :setter/field :setter/function :label]]
               [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
             {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))
 
 (def rules
-  '[;; What is at a place.
-    [(at ?n ?o) [?n :new ?o]]
+  '[;; What is at a place: what it has by itself, and what others put there.
+    [(at ?n ?o) (gives ?n ?o)]
     [(at ?n ?o) [?n :assign ?m] (at ?m ?o)]
-    [(at ?n ?o) [?n :typed ?c] (at ?c ?d) (extends ?e ?d) [?e :instance ?o]]
-    [(at ?n ?o) [?n :import ?o] [?o :module true]]
-    [(at ?n ?o) [?n :import ?m] (not [?m :module true]) [?o :unknown true]]
-    [(at ?n ?o) [?n :from/module ?m] [?n :from/name ?f] (has ?m ?f ?o)]
-    [(at ?n ?o) [?n :from/module ?m] (not [?m :module true]) [?o :unknown true]]
-    [(at ?n ?v) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?o) (has ?o ?f ?v)]
-    [(at ?n ?o) [?o :unknown true] [?n :load/base ?b] (at ?b ?o)]
-    [(at ?n ?o) [?o :unknown true] [?n :calls ?f] (at ?f ?o)]
-    [(at ?n ?v) [?n :decorated/node ?m] [?n :decorated/by ?f] [?u :unknown true] (at ?f ?u) (at ?m ?v)]
-    [(at ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d) (holds ?d ?f ?x) (bound ?x ?v)]
-    [(at ?p ?o) [?n :super/class ?c] [?n :super/field ?f] [?n :super-self ?s] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d)
-     (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p] (at ?s ?o)]
-    ;; An instance that a method is called on.
-    [(at ?p ?i) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?i) [?c :instance ?i] (supplies ?c ?f ?d) (holds ?d ?f ?x)
-     (not [?x :class-method true]) [?x :binds ?v] [?v :self ?p]]
-    [(at ?p ?c) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?c) [?c :class true] (supplies ?c ?f ?d) (holds ?d ?f ?x)
-     [?x :class-method true] [?x :binds ?v] [?v :self ?p]]
-    [(at ?s ?i) (makes ?s ?c) [?c :instance ?i]]
-    [(at ?p ?i) (makes ?s ?c) [?c :instance ?i] [?f :name "__init__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
-    [(at ?p ?i) [?s :calls ?n] (at ?n ?i) [?c :instance ?i] [?f :name "__call__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
-    [(at ?p ?i) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :instance] (extends ?d ?c) [?d :instance ?i]]
-    [(at ?p ?d) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :class] (extends ?d ?c)]
-    ;; getattr with a name of which only the start is known.
-    [(at ?n ?v) [?l :prefix/node ?n] [?l :prefix/base ?b] (at ?b ?o) [?l :prefix/of ?f] (has ?o ?f ?v)]
-    [(at ?p ?i) [?l :prefix/base ?b] (at ?b ?i) [?c :instance ?i] [?l :prefix/of ?f] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
-    ;; Arguments and results.
-    [(at ?s ?v) (target ?s ?g) [?g :returns ?r] (at ?r ?v)]
-    [(at ?p ?v) [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (target ?s ?g) [?q :param/of ?g] [?q :param/index ?i] [?q :param/node ?p] (at ?n ?v)]
-    [(at ?p ?v) [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (target ?s ?g) [?q :rest/of ?g] [?q :rest/index ?j] [(<= ?j ?i)] [?q :rest/node ?p] (at ?n ?v)]
-    [(at ?p ?v) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g)
-     [?q :param-name/of ?g] [?q :param-name/name ?k] [?q :param-name/node ?p] (at ?n ?v)]
-    [(at ?p ?v) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g) [?g :keywords ?p]
-     (not-join [?g ?k] [?q :param-name/of ?g] [?q :param-name/name ?k]) (at ?n ?v)]
+    [(at ?p ?o) (receiver _ ?p ?o)]
+    [(at ?p ?o) (given _ ?p ?a) (at ?a ?o)]
     [(at ?p ?v) [?s :spread ?n] (target ?s ?g) [?q :param/of ?g] [?q :param/node ?p] (at ?n ?v)]
     [(at ?p ?v) [?s :spread ?n] (target ?s ?g) [?q :rest/of ?g] [?q :rest/node ?p] (at ?n ?v)]
     [(at ?p ?v) [?s :spread-keywords ?n] (target ?s ?g) [?q :param-name/of ?g] [?q :param-name/name ?k] [?q :param-name/node ?p] (at ?n ?o) (has ?o ?k ?v)]
     [(at ?p ?v) [?s :spread-keywords ?n] (target ?s ?g) [?g :keywords ?p] (at ?n ?o) [?f :name "[]"] (has ?o ?f ?v)]
+    [(at ?p ?i) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :instance] (extends ?d ?c) [?d :instance ?i]]
+    [(at ?p ?d) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :class] (extends ?d ?c)]
+    ;; A function that returns what it was given returns what this call gave.
+    [(at ?s ?v) (target ?s ?g) (out ?g ?p) (given ?s ?p ?a) (at ?a ?v)]
+    [(at ?s ?o) [?s :calls ?n] (receiver ?n ?p ?o) [?g :self ?p] (out ?g ?p)]
+
+    [(gives ?n ?o) [?n :new ?o]]
+    [(gives ?n ?o) [?n :typed ?c] (at ?c ?d) (extends ?e ?d) [?e :instance ?o]]
+    [(gives ?n ?o) [?n :import ?o] [?o :module true]]
+    [(gives ?n ?o) [?n :import ?m] (not [?m :module true]) [?o :unknown true]]
+    [(gives ?n ?o) [?n :from/module ?m] [?n :from/name ?f] (has ?m ?f ?o)]
+    [(gives ?n ?o) [?n :from/module ?m] (not [?m :module true]) [?o :unknown true]]
+    [(gives ?n ?v) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?o) (has ?o ?f ?v)]
+    [(gives ?n ?o) [?o :unknown true] [?n :load/base ?b] (at ?b ?o)]
+    [(gives ?n ?o) [?o :unknown true] [?n :calls ?f] (at ?f ?o)]
+    [(gives ?n ?v) [?n :decorated/node ?m] [?n :decorated/by ?f] [?u :unknown true] (at ?f ?u) (at ?m ?v)]
+    [(gives ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d) (holds ?d ?f ?x) (bound ?x ?v)]
+    [(gives ?s ?i) (makes ?s ?c) [?c :instance ?i]]
+    [(gives ?s ?v) (target ?s ?g) (out ?g ?n) (gives ?n ?v)]
+    ;; What it returns can also be a parameter of a function around it.
+    [(gives ?s ?v) (target ?s ?g) (out ?g ?p) [?p :parameter-of ?f] [?g :label ?l] (not [?f :label ?l]) (at ?p ?v)]
+    ;; getattr with a name of which only the start is known.
+    [(gives ?n ?v) [?l :prefix/node ?n] [?l :prefix/base ?b] (at ?b ?o) [?l :prefix/of ?f] (has ?o ?f ?v)]
+
+    ;; The places from which a function returns what is there.
+    [(out ?g ?n) [?g :returns ?n]]
+    [(out ?g ?m) (out ?g ?n) [?n :assign ?m]]
+    [(out ?g ?a) (out ?g ?s) (target ?s ?h) (out ?h ?p) (given ?s ?p ?a)]
+
+    ;; The object that a method is called on, for the parameter that gets it.
+    [(receiver ?n ?p ?i) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?i) [?c :instance ?i] (supplies ?c ?f ?d) (holds ?d ?f ?x)
+     (not [?x :class-method true]) [?x :binds ?v] [?v :self ?p]]
+    [(receiver ?n ?p ?c) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?c) [?c :class true] (supplies ?c ?f ?d) (holds ?d ?f ?x)
+     [?x :class-method true] [?x :binds ?v] [?v :self ?p]]
+    [(receiver ?n ?p ?o) [?n :super/class ?c] [?n :super/field ?f] [?n :super-self ?s] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d)
+     (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p] (at ?s ?o)]
+    [(receiver ?n ?p ?i) [_ :calls ?n] (at ?n ?i) [?c :instance ?i] [?f :name "__call__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
+    [(receiver ?s ?p ?i) (makes ?s ?c) [?c :instance ?i] [?f :name "__init__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
+    [(receiver ?n ?p ?i) [?l :prefix/node ?n] [?l :prefix/base ?b] (at ?b ?i) [?c :instance ?i] [?l :prefix/of ?f] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
+
+    ;; The argument that a call gives a parameter.
+    [(given ?s ?p ?n) [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (target ?s ?g) [?q :param/of ?g] [?q :param/index ?i] [?q :param/node ?p]]
+    [(given ?s ?p ?n) [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (target ?s ?g) [?q :rest/of ?g] [?q :rest/index ?j] [(<= ?j ?i)] [?q :rest/node ?p]]
+    [(given ?s ?p ?n) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g)
+     [?q :param-name/of ?g] [?q :param-name/name ?k] [?q :param-name/node ?p]]
+    [(given ?s ?p ?n) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g) [?g :keywords ?p]
+     (not-join [?g ?k] [?q :param-name/of ?g] [?q :param-name/name ?k])]
     ;; Methods of lists and dicts.
-    [(at ?s ?v) (container-call ?s ?m ?o) [?m :gives true] (holds ?o ?k ?v) [?k :element true]]
-    [(at ?s ?o) (container-call ?s ?m ?o) [?m :itself true]]
-    [(at ?s ?v) (container-call ?s _ _) [?s :view ?v]]
+    [(gives ?s ?v) (container-call ?s ?m ?o) [?m :gives true] (holds ?o ?k ?v) [?k :element true]]
+    [(gives ?s ?o) (container-call ?s ?m ?o) [?m :itself true]]
+    [(gives ?s ?v) (container-call ?s _ _) [?s :view ?v]]
 
     [(container-call ?s ?m ?o) [?s :calls ?n] [?n :load/field ?m] [?m :of-containers true] [?n :load/base ?b] (at ?b ?o) [?o :container true]]
 
@@ -135,7 +151,7 @@
     (doseq [m container-methods] (id (:name m)))
     (doseq [[op a b c d] facts]
       (case op
-        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee) (add (id a) op (id b))
+        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of) (add (id a) op (id b))
         :call (add (id a) :calls (id b))
         :return (add (id a) :returns (id b))
         :function (add (id a) :label (id b))

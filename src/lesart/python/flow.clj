@@ -140,6 +140,7 @@
                     :rest (do (fact env :rest f (max 0 j) (str node "[]")) i)
                     :keywords (do (fact env :keywords f (str node "[]")) i))))
               0 params))
+    (doseq [{:keys [kind] :as param} params :when (#{:any :keyword} kind)] (fact env :parameter-of (at (:name param)) name))
     (doseq [{:keys [name kind default annotation]} params]
       (case kind
         (:rest :keywords) (let [node (at name)] (fact env :new node node) (fact env (if (= :rest kind) :container :mapping) node) (fact env :slot node "[]" (str node "[]"))
