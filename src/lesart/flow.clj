@@ -10,7 +10,7 @@
                      :slot/of :slot/field :slot/node :store/base :store/field :store/node
                      :arg/site :arg/node :keyword/site :keyword/name :keyword/node
                      :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
- :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :field/of :field/name :field/key
+ :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :field/of :field/name :field/key
                      :label]]
               [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
             {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))
@@ -34,18 +34,19 @@
     [(gives ?n ?o) [?n :new ?o]]
     [(gives ?n ?o) [?n :typed ?c] (at ?c ?d) (extends ?e ?d) [?e :instance ?o]]
     [(gives ?n ?o) [?n :import ?o] [?o :module true]]
-    [(gives ?n ?o) [?n :import ?m] (not [?m :module true]) [?o :unknown true]]
+    [(gives ?n ?o) [?n :import ?m] (not [?m :module true]) [?o :name "?"]]
     [(gives ?n ?o) [?n :from/module ?m] [?n :from/name ?f] (has ?m ?f ?o)]
-    [(gives ?n ?o) [?n :from/module ?m] (not [?m :module true]) [?o :unknown true]]
+    [(gives ?n ?o) [?n :from/module ?m] (not [?m :module true]) [?o :name "?"]]
     [(gives ?n ?v) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?o) (has ?o ?f ?v)]
-    [(gives ?n ?o) [?o :unknown true] [?n :load/base ?b] (at ?b ?o)]
-    [(gives ?n ?o) [?o :unknown true] [?n :calls ?f] (at ?f ?o)]
-    [(gives ?n ?v) [?n :decorated/node ?m] [?n :decorated/by ?f] [?u :unknown true] (at ?f ?u) (at ?m ?v)]
+    [(gives ?n ?o) [?o :name "?"] [?n :load/base ?b] (at ?b ?o)]
+    [(gives ?n ?o) [?o :name "?"] [?n :calls ?f] (at ?f ?o)]
+    [(gives ?n ?v) [?n :decorated/node ?m] [?n :decorated/by ?f] [?u :name "?"] (at ?f ?u) (at ?m ?v)]
     [(gives ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (offers ?e ?f ?x) (bound ?x ?v)]
     [(gives ?s ?i) (makes ?s ?c) [?c :instance ?i]]
     [(gives ?s ?v) (target ?s ?g) (out ?g ?n) (gives ?n ?v)]
     ;; What it returns can also be a parameter of a function around it.
     [(gives ?s ?v) (target ?s ?g) (out ?g ?p) [?p :parameter-of ?f] [?g :label ?l] (not [?f :label ?l]) (at ?p ?v)]
+    [(gives ?n ?o) [?n :joins ?m] (at ?m ?o) [?o :container true]]
     ;; getattr with a name of which only the start is known.
     [(gives ?n ?v) [?l :prefix/node ?n] [?l :prefix/base ?b] (at ?b ?o) [?l :prefix/of ?f] (has ?o ?f ?v)]
 
@@ -94,11 +95,12 @@
     [(target ?s ?v) [?s :calls ?n] [?n :load/field ?m] [?m :of-text true] [?n :load/base ?b] (at ?b ?o) [?o :container true]
      (holds ?o ?k ?i) [?k :name ?key] [?k :index true] [?c :instance ?i] [?f :name "__repr__"] (offers ?c ?f ?x) [?x :binds ?v]]
     ;; Functions that others call with what they get: `re.sub(p, f, text)`.
-    [(target ?s ?g) [?s :calls ?n] [?u :unknown true] (at ?n ?u) [?s :callee ?m] [?m :calls-argument ?i]
+    [(target ?s ?g) [?s :calls ?n] [?u :name "?"] (at ?n ?u) [?s :callee ?m] [?m :calls-argument ?i]
      [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?f] (at ?f ?g) [?g :label]]
-    [(target ?s ?g) [?s :calls ?n] [?u :unknown true] (at ?n ?u) [?s :callee ?m] [?m :calls-keyword ?k]
+    [(target ?s ?g) [?s :calls ?n] [?u :name "?"] (at ?n ?u) [?s :callee ?m] [?m :calls-keyword ?k]
      [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?f] (at ?f ?g) [?g :label]]
     [(makes ?s ?c) [?s :calls ?n] (at ?n ?c) [?c :class true]]
+    [(makes ?s ?c) [?s :raises ?n] (at ?n ?c) [?c :class true]]
 
     ;; What an object has under a name.
     [(holds ?o ?f ?v) [?s :slot/of ?o] [?s :slot/field ?f] [?s :slot/node ?n] (at ?n ?v)]
@@ -199,7 +201,7 @@
                 "call_soon" [0] "call_later" [1] "submit" [0] "apply" [0] "register" [0] "run_in_executor" [1] "to_thread" [0] "map" [0]}
          i i]
      {:name m :calls-argument i})
-   (for [[m k] {"Thread" "target" "Process" "target" "Timer" "function" "sort" "key" "groupby" "key" "nsmallest" "key" "nlargest" "key" "defaultdict" "default_factory"}]
+   (for [[m k] {"Thread" "target" "Process" "target" "Timer" "function" "groupby" "key" "nsmallest" "key" "nlargest" "key"}]
      {:name m :calls-keyword (str "['" k "']")})
    [{:name "?" :unknown true} {:name "[]" :element true} {:name "[*]"} {:name "[key]"} {:name "__hash__" :of-keys true}]
    (map (fn [m] {:name m}) ["__init__" "__call__" "__new__" "__get__" "__set__" "__getattr__" "__setattr__" "__eq__" "__post_init__"])
@@ -219,7 +221,7 @@
     (doseq [m container-methods] (id (:name m)))
     (doseq [[op a b c d] facts]
       (case op
-        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial)
+        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial :joins :raises)
         (add (id a) op (id b))
         :call (add (id a) :calls (id b))
         :return (add (id a) :returns (id b))
