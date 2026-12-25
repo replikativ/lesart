@@ -247,13 +247,22 @@
 ;; ---------------------------------------------------------------------------
 ;; Annotations
 
+(def ^:private protocols
+  "The method by which a class counts as one of these, without a word about it.
+  Only those that no object of Python itself has: an `Iterable` is a list more
+  often than anything else."
+  {"AsyncIterable" "__aiter__" "AsyncIterator" "__anext__" "AsyncContextManager" "__aenter__" "AbstractAsyncContextManager" "__aenter__"})
+
+(defn- short-name [{:keys [file]} node] (last (str/split (str/replace (text-of file node) #"\s" "") #"\.")))
+
 (defn- annotate
   "Whatever an annotation says that is at `to`."
   [{:keys [file] :as env} to node]
   (let [of (fn [name nodes & [kind]] (let [t (container env [[name (str to name)]] kind)] (fact env :new to t) (doseq [n nodes] (annotate env (str to name) n))))]
     (case (:type node)
       ("type" "parenthesized_expression") (some->> (first (:children node)) (annotate env to))
-      ("identifier" "attribute") (some->> (value env node) (fact env :typed to))
+      ("identifier" "attribute") (do (some->> (value env node) (fact env :typed to))
+                                     (some->> (protocols (short-name env node)) (fact env :implements to)))
       "string" (when-let [[file node] (@#'python/quoted file node)] (annotate (assoc env :file file) to node))
       ("binary_operator" "union_type") (doseq [n (:children node)] (annotate env to n))
       ("generic_type" "subscript")
@@ -261,7 +270,8 @@
             inner (cond (type? node "generic_type") (:children (first inner))
                         (type? (first inner) "tuple") (:children (first inner))
                         :else inner)]
-        (case (last (str/split (str/replace (text-of file outer) #"\s" "") #"\."))
+        (some->> (protocols (short-name env outer)) (fact env :implements to))
+        (case (short-name env outer)
           ("Optional" "Annotated" "Final" "ClassVar" "Required" "NotRequired" "ReadOnly" "InitVar") (some->> (first inner) (annotate env to))
           "Union" (doseq [n inner] (annotate env to n))
           ("Awaitable" "Coroutine") (some->> (last inner) (annotate env to))
@@ -635,6 +645,10 @@
         "assignment" (let [right (field node "right") v (when right (if (type? right "assignment") (do (inner [right]) (value env (field right "left"))) (of right)))
                            left (field node "left")]
                        (when-let [t (field node "type")] (when (type? left "identifier") (annotate env (variable scopes (text-of file left)) t)))
+                       (when (and right (type? left "identifier") (type? right "subscript")
+                                  (#{"Union" "Optional" "Iterable" "Iterator" "AsyncIterable" "AsyncIterator" "List" "Dict" "Sequence" "Mapping" "Tuple" "list" "dict" "tuple" "Annotated"}
+                                   (short-name env (field right "value"))))
+                         (let [t (fresh env)] (fact env :type-alias (variable scopes (text-of file left)) t) (annotate env t right)))
                        (when (and right (type? left "identifier"))
                          (vswap! (:last-values env) assoc (variable scopes (text-of file left)) right))
                        (bind! env left v))

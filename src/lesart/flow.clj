@@ -10,7 +10,7 @@
                      :slot/of :slot/field :slot/node :store/base :store/field :store/node
                      :arg/site :arg/node :keyword/site :keyword/name :keyword/node
                      :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
- :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :only :except :class-of :field/of :field/name :field/key
+ :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :only :except :class-of :implements :type-alias :field/of :field/name :field/key
                      :label]]
               [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
             {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))
@@ -33,6 +33,11 @@
 
     [(gives ?n ?o) [?n :new ?o]]
     [(gives ?n ?o) [?n :typed ?c] (at ?c ?d) (extends ?e ?d) [?e :instance ?o]]
+    [(gives ?n ?o) [?n :typed ?m] (type-at ?m ?t) (at ?t ?o)]
+    [(gives ?n ?o) [?n :implements ?f] [?s :slot/field ?f] [?s :slot/of ?c] (extends ?d ?c) [?d :instance ?o]]
+    [(type-at ?n ?t) [?n :type-alias ?t]]
+    [(type-at ?n ?t) [?n :assign ?m] (type-at ?m ?t)]
+    [(type-at ?n ?t) [?n :from/module ?m] [?n :from/name ?f] [?s :slot/of ?m] [?s :slot/field ?f] [?s :slot/node ?q] (type-at ?q ?t)]
     [(gives ?n ?o) [?n :import ?o] [?o :module true]]
     [(gives ?n ?o) [?n :import ?m] (not [?m :module true]) [?o :name "?"]]
     [(gives ?n ?o) [?n :from/module ?m] [?n :from/name ?f] (has ?m ?f ?o)]
@@ -239,7 +244,7 @@
     (doseq [m container-methods] (id (:name m)))
     (doseq [[op a b c d] facts]
       (case op
-        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial :joins :raises :only :except :class-of)
+        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial :joins :raises :only :except :class-of :implements :type-alias)
         (add (id a) op (id b))
         :call (add (id a) :calls (id b))
         :return (add (id a) :returns (id b))
