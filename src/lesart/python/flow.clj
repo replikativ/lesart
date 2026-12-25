@@ -17,7 +17,7 @@
 (def ^:private targets @#'python/targets)
 (def ^:private module-parts @#'python/module-parts)
 
-(declare value bind! run! annotate)
+(declare value bind! run! annotate subscript-name)
 
 (defn- fact [env & fact] (vswap! (:facts env) conj! (vec fact)) nil)
 
@@ -33,7 +33,7 @@
 
 (defn- call! [{:keys [code] :as env} site function arguments]
   (when function
-    (fact env :call site function) (fact env :in site code)
+    (fact env :call site function) (when code (fact env :in site code))
     (doseq [[i a] (map-indexed vector arguments) :when a] (fact env :arg site i a))
     site))
 
@@ -218,9 +218,17 @@
         (doseq [variable (keys (:names scope))] (fact env :slot name variable (place scope variable)))
         (doseq [[i base] (map-indexed vector (:children (field inner "superclasses")))]
           (case (if (empty-base? env base) "comment" (:type base))
-            "keyword_argument" (value env (field base "value"))
+            "keyword_argument" (let [v (value env (field base "value"))]
+                                 (when (= "metaclass" (text-of file (field base "name"))) (call! env (fresh env) v nil)))
             "comment" nil
             (when-let [n (value env (if (type? base "subscript") (field base "value") base))] (fact env :base name i n))))
+        (when (field inner "superclasses")
+          (let [t (fresh env)] (fact env :super t name "__init_subclass__") (fact env :super-self t raw) (fact env :in t (:code env)) (call! env (fresh env) t nil)))
+        (doseq [[i field-name] (map-indexed vector (for [s body :when (type? s "expression_statement") a (:children s)
+                                                         :when (and (type? a "assignment") (field a "type") (type? (field a "left") "identifier")
+                                                                    (not (re-find #"ClassVar" (text-of file (field a "type")))))]
+                                                     (text-of file (field a "left"))))]
+          (fact env :field name i field-name (key-of field-name)))
         (run! env' body))
       (do (function! env name inner {:class class :body body
                                      :creates? (and class (= "__new__" short))
@@ -298,6 +306,7 @@
                    "string" (let [[start & more] (remove #(type? % "string_start") (:children n))]
                               (when (and (type? start "string_content") more) (first (str/split (text-of file start) #"[%{]" 2))))
                    "binary_operator" (prefix (first (:children n)))
+                   "identifier" (some-> (get @(:last-values env) (variable (:scopes env) (text-of file n))) prefix)
                    "call" (some-> (field n "function") (field "object") prefix)
                    nil))
         apply-to (fn [f & arguments] (when f (call! env (fresh env) f arguments)))
@@ -311,7 +320,7 @@
                    (some->> (or b (options "fset")) (fact env :sets t))
                    t)
       "sorted" (let [e (elements env a)] (apply-to (options "key") e) (calls-method env e "__lt__" e) (container env [["[]" e]]))
-      ("min" "max") (let [e (joined (if (next given) given [(elements env a)]))] (apply-to (options "key") e) (joined [e (options "default")]))
+      ("min" "max") (let [e (joined (if (next given) given [(elements env a)]))] (when-not (options "key") (calls-method env e "__lt__" e)) (apply-to (options "key") e) (joined [e (options "default")]))
       ("any" "all" "sum") (do (elements env a) nil)
       "dict" (let [t (container env (for [[k n] options] [(key-of k) n]) :mapping) held (load! env a "[]")]
                (when held (fact env :slot t "[]" held)) t)
@@ -363,6 +372,25 @@
         (container env [["[key]" (value inner (field body "key"))] ["[]" (value inner (field body "value"))]] :mapping)
         (container env [["[]" (value inner body)]] (when (type? node "set_comprehension") :hashing))))))
 
+(defn- library!
+  "What some functions of the standard library do with their arguments, by the
+  names that these have wherever they are imported from."
+  [{:keys [file] :as env} site node]
+  (let [arguments (remove #(type? % "comment") (:children (field node "arguments")))
+        given (remove #(type? % "keyword_argument" "list_splat" "dictionary_splat") arguments)
+        option (fn [name] (some #(when (and (type? % "keyword_argument") (= name (text-of file (field % "name")))) (field % "value")) arguments))]
+    (when (first given)
+      (case (last (str/split (text-of file (field node "function")) #"\."))
+        ("copy" "deepcopy") (when-not (next given)
+                              (let [v (value env (first given)) m (if (str/ends-with? (text-of file (field node "function")) "deepcopy") "__deepcopy__" "__copy__")]
+                                (assign env site v) (assign env site (calls-method env v m))))
+        "cast" (when-let [v (second given)] (assign env site (value env v)) (annotate env site (first given)))
+        "TypeVar" (doseq [c (concat (rest given) (some-> (option "bound") vector))] (assign env site (value env c)))
+        ("partial" "partialmethod") (let [t (fresh env) call (fresh env)]
+                                      (call! (assoc env :code nil) call (value env (first given)) (map #(value env %) (rest given)))
+                                      (fact env :new t t) (fact env :partial t call) (assign env site t))
+        nil))))
+
 (defn- super? [{:keys [file scopes]} node]
   (and (type? node "call") (= "super" (text-of file (field node "function"))) (nil? (variable scopes "super"))))
 
@@ -405,7 +433,11 @@
                          "values" (fact env :view site (container env [["[]" (load! env base "[]")]]))
                          "items" (fact env :view site (container env [["[]" (container env [["[0]" (load! env base "[key]")] ["[1]" (load! env base "[]")]])]]))
                          nil)))
+                   (when (and f (type? (field node "function") "attribute") (#{"get" "pop" "setdefault"} (text (field (field node "function") "attribute"))))
+                     (when-let [k (some->> (first (:children arguments)) vector (subscript-name env))]
+                       (when (not= "[]" k) (fact env :picks site k))))
                    (arguments! env site arguments)
+                   (when f (library! env site node))
                    (when f site))))
       "lambda" (let [name (lambda-name env) t (fresh env)] (function! env name node {}) (fact env :new t name) t)
       ("parenthesized_expression" "await") (last (map of (:children node)))
@@ -485,6 +517,8 @@
         "assignment" (let [right (field node "right") v (when right (if (type? right "assignment") (do (inner [right]) (value env (field right "left"))) (of right)))
                            left (field node "left")]
                        (when-let [t (field node "type")] (when (type? left "identifier") (annotate env (variable scopes (text-of file left)) t)))
+                       (when (and right (type? left "identifier"))
+                         (vswap! (:last-values env) assoc (variable scopes (text-of file left)) right))
                        (bind! env left v))
         "augmented_assignment" (let [left (field node "left") right (field node "right") l (of left) r (of right) op (operators (str/replace (between env left right) "=" ""))]
                                  (when op
@@ -541,7 +575,7 @@
         module (str/join "." parts)
         star? (some #(type? % "wildcard_import") (mapcat :children (nodes-in {:children children} "import_from_statement")))
         file {:text text :module module :package (if package? parts (vec (butlast parts))) :star? (boolean star?)}
-        env {:file file :module module :facts (volatile! (transient [])) :counter (volatile! 0) :lambdas (volatile! {}) :bases (volatile! {}) :code module}
+        env {:file file :module module :facts (volatile! (transient [])) :counter (volatile! 0) :lambdas (volatile! {}) :bases (volatile! {}) :last-values (volatile! {}) :code module}
         top {:kind :module :name module :names (bindings file children)}
         env (assoc env :scopes (list top))]
     (fact env :module module) (fact env :new module module)

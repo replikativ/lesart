@@ -10,7 +10,7 @@
                      :slot/of :slot/field :slot/node :store/base :store/field :store/node
                      :arg/site :arg/node :keyword/site :keyword/name :keyword/node
                      :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
- :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in
+ :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :field/of :field/name :field/key
                      :label]]
               [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
             {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))
@@ -72,7 +72,9 @@
     [(given ?s ?p ?n) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g) [?g :keywords ?p]
      (not-join [?g ?k] [?q :param-name/of ?g] [?q :param-name/name ?k])]
     ;; Methods of lists and dicts.
-    [(gives ?s ?v) (container-call ?s ?m ?o) [?m :gives true] (holds ?o ?k ?v) [?k :element true]]
+    [(gives ?s ?v) (container-call ?s ?m ?o) [?m :gives true] (not [?s :picks]) (holds ?o ?k ?v) [?k :element true]]
+    [(gives ?s ?v) (container-call ?s ?m ?o) [?m :gives true] [?s :picks ?k] (has ?o ?k ?v)]
+    [(gives ?s ?v) (container-call ?s ?m _) [?m :gives true] [?a :arg/site ?s] [?a :arg/index 1] [?a :arg/node ?n] (at ?n ?v)]
     [(gives ?s ?o) (container-call ?s ?m ?o) [?m :itself true]]
     [(gives ?s ?v) (container-call ?s _ _) [?s :view ?v]]
 
@@ -84,6 +86,13 @@
     [(target ?s ?v) (makes ?s ?c) [?f :name "__new__"] (offers ?c ?f ?x) [?x :creates ?v]]
     [(receiver ?s ?p ?c) (makes ?s ?c) [?f :name "__new__"] (offers ?c ?f ?x) [?x :creates ?v] [?v :self ?p]]
     [(target ?s ?g) [?s :calls ?n] (at ?n ?i) [?c :instance ?i] [?f :name "__call__"] (offers ?c ?f ?x) [?x :binds ?g]]
+    [(target ?s ?v) (makes ?s ?c) [?f :name "__post_init__"] (offers ?c ?f ?x) [?x :binds ?v]]
+    [(receiver ?s ?p ?i) (makes ?s ?c) [?c :instance ?i] [?f :name "__post_init__"] (offers ?c ?f ?x) [?x :binds ?v] [?v :self ?p]]
+    ;; What `functools.partial` made calls what it was made of.
+    [(target ?s ?g) [?s :calls ?n] (at ?n ?o) [?o :partial ?t] (target ?t ?g)]
+    ;; Text for a list or dict has text for all that is in it.
+    [(target ?s ?v) [?s :calls ?n] [?n :load/field ?m] [?m :of-text true] [?n :load/base ?b] (at ?b ?o) [?o :container true]
+     (holds ?o ?k ?i) [?k :name ?key] [?k :index true] [?c :instance ?i] [?f :name "__repr__"] (offers ?c ?f ?x) [?x :binds ?v]]
     ;; Functions that others call with what they get: `re.sub(p, f, text)`.
     [(target ?s ?g) [?s :calls ?n] [?u :unknown true] (at ?n ?u) [?s :callee ?m] [?m :calls-argument ?i]
      [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?f] (at ?f ?g) [?g :label]]
@@ -93,6 +102,11 @@
 
     ;; What an object has under a name.
     [(holds ?o ?f ?v) [?s :slot/of ?o] [?s :slot/field ?f] [?s :slot/node ?n] (at ?n ?v)]
+    ;; An `__init__` that Python writes for the fields of a class.
+    [(holds ?i ?f ?v) (makes ?s ?c) [?c :instance ?i] (extends ?c ?d) [?q :field/of ?d] [?q :field/name ?f] [?q :field/index ?j]
+     [?a :arg/site ?s] [?a :arg/index ?j] [?a :arg/node ?n] (at ?n ?v)]
+    [(holds ?i ?f ?v) (makes ?s ?c) [?c :instance ?i] (extends ?c ?d) [?q :field/of ?d] [?q :field/name ?f] [?q :field/key ?k]
+     [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (at ?n ?v)]
     [(holds ?o ?f ?v) [?s :store/base ?b] [?s :store/field ?f] [?s :store/node ?n] (at ?b ?o) (not [?o :unknown true]) (at ?n ?v)]
     [(holds ?o ?f ?v) (container-call ?s ?m ?o) [?m :adds ?i] [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (at ?n ?v) [?f :name "[]"]]
     [(holds ?o ?f ?v) (container-call ?s ?m ?o) [?m :adds-all true] [?a :arg/site ?s] [?a :arg/node ?n] (at ?n ?x) [?x :container true]
@@ -188,10 +202,11 @@
    (for [[m k] {"Thread" "target" "Process" "target" "Timer" "function" "sort" "key" "groupby" "key" "nsmallest" "key" "nlargest" "key" "defaultdict" "default_factory"}]
      {:name m :calls-keyword (str "['" k "']")})
    [{:name "?" :unknown true} {:name "[]" :element true} {:name "[*]"} {:name "[key]"} {:name "__hash__" :of-keys true}]
-   (map (fn [m] {:name m}) ["__init__" "__call__" "__new__" "__get__" "__set__" "__getattr__" "__setattr__" "__eq__"])
+   (map (fn [m] {:name m}) ["__init__" "__call__" "__new__" "__get__" "__set__" "__getattr__" "__setattr__" "__eq__" "__post_init__"])
+   [{:name "__repr__" :of-text true}]
    (for [[m n] (into {"str" "repr", "format" "str", "bool" "len", "ne" "eq", "iter" "getitem", "contains" "iter"}
                      (map (fn [op] [(str "i" op) op])) ["add" "sub" "mul" "truediv" "floordiv" "mod" "pow" "matmul" "and" "or" "xor" "lshift" "rshift"])]
-     {:name (str "__" m "__") :falls-back (str "__" n "__")})))
+     (cond-> {:name (str "__" m "__") :falls-back (str "__" n "__")} (#{"str" "format"} m) (assoc :of-text true)))))
 
 (defn transaction
   "The facts as data for an empty database with `schema`."
@@ -204,7 +219,8 @@
     (doseq [m container-methods] (id (:name m)))
     (doseq [[op a b c d] facts]
       (case op
-        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates) (add (id a) op (id b))
+        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial)
+        (add (id a) op (id b))
         :call (add (id a) :calls (id b))
         :return (add (id a) :returns (id b))
         :function (add (id a) :label (id b))
@@ -219,6 +235,7 @@
         :slot (row :slot/of (id a) :slot/field (id b) :slot/node (id c))
         :store (do (add (id a) :store/base (id b)) (add (id a) :store/field (id c)) (when d (add (id a) :store/node (id d))))
         :hashed (do (add (id a) :hashed/key (id b)) (add (id a) :hashed/in (id c)))
+        :field (row :field/of (id a) :field/index b :field/name (id c) :field/key (id d))
         :arg (row :arg/site (id a) :arg/index b :arg/node (id c))
         :receives (row :receives/node (id a) :receives/class (id b) :receives/function (id c) :receives/kind d)
         :load-prefix (vswap! prefixes conj [(row :prefix/node (id a) :prefix/base (id b)) c])
