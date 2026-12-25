@@ -1,0 +1,168 @@
+(ns lesart.flow
+  "Which values reach which places, and so which code calls which: rules for
+  Datahike over the facts of `lesart.python.flow`.")
+
+(def schema
+  (into {} (concat
+            (for [a [:new :assign :typed :instance :binds :self :base :star
+                     :import :from-module :returns :calls :spread :spread-keywords :keywords :view :super-self :in
+                     :load/base :load/field :from/module :from/name :super/class :super/field :decorated/node :decorated/by
+                     :slot/of :slot/field :slot/node :store/base :store/field :store/node
+                     :arg/site :arg/node :keyword/site :keyword/name :keyword/node
+                     :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
+ :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee
+                     :setter/of :setter/field :setter/function :label]]
+              [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
+            {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))
+
+(def rules
+  '[;; What is at a place.
+    [(at ?n ?o) [?n :new ?o]]
+    [(at ?n ?o) [?n :assign ?m] (at ?m ?o)]
+    [(at ?n ?o) [?n :typed ?c] (at ?c ?d) (extends ?e ?d) [?e :instance ?o]]
+    [(at ?n ?o) [?n :import ?o] [?o :module true]]
+    [(at ?n ?o) [?n :import ?m] (not [?m :module true]) [?o :unknown true]]
+    [(at ?n ?o) [?n :from/module ?m] [?n :from/name ?f] (has ?m ?f ?o)]
+    [(at ?n ?o) [?n :from/module ?m] (not [?m :module true]) [?o :unknown true]]
+    [(at ?n ?v) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?o) (has ?o ?f ?v)]
+    [(at ?n ?o) [?o :unknown true] [?n :load/base ?b] (at ?b ?o)]
+    [(at ?n ?o) [?o :unknown true] [?n :calls ?f] (at ?f ?o)]
+    [(at ?n ?v) [?n :decorated/node ?m] [?n :decorated/by ?f] [?u :unknown true] (at ?f ?u) (at ?m ?v)]
+    [(at ?n ?v) [?n :super/class ?c] [?n :super/field ?f] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d) (holds ?d ?f ?x) (bound ?x ?v)]
+    [(at ?p ?o) [?n :super/class ?c] [?n :super/field ?f] [?n :super-self ?s] [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d)
+     (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p] (at ?s ?o)]
+    ;; An instance that a method is called on.
+    [(at ?p ?i) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?i) [?c :instance ?i] (supplies ?c ?f ?d) (holds ?d ?f ?x)
+     (not [?x :class-method true]) [?x :binds ?v] [?v :self ?p]]
+    [(at ?p ?c) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?c) [?c :class true] (supplies ?c ?f ?d) (holds ?d ?f ?x)
+     [?x :class-method true] [?x :binds ?v] [?v :self ?p]]
+    [(at ?s ?i) (makes ?s ?c) [?c :instance ?i]]
+    [(at ?p ?i) (makes ?s ?c) [?c :instance ?i] [?f :name "__init__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
+    [(at ?p ?i) [?s :calls ?n] (at ?n ?i) [?c :instance ?i] [?f :name "__call__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
+    [(at ?p ?i) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :instance] (extends ?d ?c) [?d :instance ?i]]
+    [(at ?p ?d) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :class] (extends ?d ?c)]
+    ;; getattr with a name of which only the start is known.
+    [(at ?n ?v) [?l :prefix/node ?n] [?l :prefix/base ?b] (at ?b ?o) [?l :prefix/of ?f] (has ?o ?f ?v)]
+    [(at ?p ?i) [?l :prefix/base ?b] (at ?b ?i) [?c :instance ?i] [?l :prefix/of ?f] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?v] [?v :self ?p]]
+    ;; Arguments and results.
+    [(at ?s ?v) (target ?s ?g) [?g :returns ?r] (at ?r ?v)]
+    [(at ?p ?v) [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (target ?s ?g) [?q :param/of ?g] [?q :param/index ?i] [?q :param/node ?p] (at ?n ?v)]
+    [(at ?p ?v) [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (target ?s ?g) [?q :rest/of ?g] [?q :rest/index ?j] [(<= ?j ?i)] [?q :rest/node ?p] (at ?n ?v)]
+    [(at ?p ?v) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g)
+     [?q :param-name/of ?g] [?q :param-name/name ?k] [?q :param-name/node ?p] (at ?n ?v)]
+    [(at ?p ?v) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g) [?g :keywords ?p]
+     (not-join [?g ?k] [?q :param-name/of ?g] [?q :param-name/name ?k]) (at ?n ?v)]
+    [(at ?p ?v) [?s :spread ?n] (target ?s ?g) [?q :param/of ?g] [?q :param/node ?p] (at ?n ?v)]
+    [(at ?p ?v) [?s :spread ?n] (target ?s ?g) [?q :rest/of ?g] [?q :rest/node ?p] (at ?n ?v)]
+    [(at ?p ?v) [?s :spread-keywords ?n] (target ?s ?g) [?q :param-name/of ?g] [?q :param-name/name ?k] [?q :param-name/node ?p] (at ?n ?o) (has ?o ?k ?v)]
+    [(at ?p ?v) [?s :spread-keywords ?n] (target ?s ?g) [?g :keywords ?p] (at ?n ?o) [?f :name "[]"] (has ?o ?f ?v)]
+    ;; Methods of lists and dicts.
+    [(at ?s ?v) (container-call ?s ?m ?o) [?m :gives true] (holds ?o ?k ?v) [?k :element true]]
+    [(at ?s ?o) (container-call ?s ?m ?o) [?m :itself true]]
+    [(at ?s ?v) (container-call ?s _ _) [?s :view ?v]]
+
+    [(container-call ?s ?m ?o) [?s :calls ?n] [?n :load/field ?m] [?m :of-containers true] [?n :load/base ?b] (at ?b ?o) [?o :container true]]
+
+    ;; What a call runs.
+    [(target ?s ?g) [?s :calls ?n] (at ?n ?g) [?g :label]]
+    [(target ?s ?g) (makes ?s ?c) [?f :name "__init__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?g]]
+    [(target ?s ?g) [?s :calls ?n] (at ?n ?i) [?c :instance ?i] [?f :name "__call__"] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :binds ?g]]
+    ;; Functions that others call with what they get: `re.sub(p, f, text)`.
+    [(target ?s ?g) [?s :calls ?n] [?u :unknown true] (at ?n ?u) [?s :callee ?m] [?m :calls-argument ?i]
+     [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?f] (at ?f ?g) [?g :label]]
+    [(target ?s ?g) [?s :calls ?n] [?u :unknown true] (at ?n ?u) [?s :callee ?m] [?m :calls-keyword ?k]
+     [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?f] (at ?f ?g) [?g :label]]
+    [(makes ?s ?c) [?s :calls ?n] (at ?n ?c) [?c :class true]]
+
+    ;; What an object has under a name.
+    [(holds ?o ?f ?v) [?s :slot/of ?o] [?s :slot/field ?f] [?s :slot/node ?n] (at ?n ?v)]
+    [(holds ?o ?f ?v) [?s :store/base ?b] [?s :store/field ?f] [?s :store/node ?n] (at ?b ?o) (at ?n ?v)]
+    [(holds ?o ?f ?v) (container-call ?s ?m ?o) [?m :adds ?i] [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (at ?n ?v) [?f :name "[]"]]
+    [(holds ?o ?f ?v) (container-call ?s ?m ?o) [?m :adds-all true] [?a :arg/site ?s] [?a :arg/node ?n] (at ?n ?x) [?x :container true]
+     (holds ?x ?k ?v) [?k :element true] [?f :name "[]"]]
+
+    [(has ?o ?f ?v) (holds ?o ?f ?v) (not [?o :class true])]
+    [(has ?m ?f ?v) [?m :star ?x] (has ?x ?f ?v)]
+    [(has ?c ?f ?v) [?c :class true] (supplies ?c ?f ?d) (holds ?d ?f ?v) (not [?v :class-method true]) (not [?v :property true])]
+    [(has ?c ?f ?v) [?c :class true] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :class-method true] [?x :binds ?v]]
+    [(has ?i ?f ?c) [?c :instance ?i] [?f :name "__class__"]]
+    [(has ?i ?f ?v) [?c :instance ?i] (supplies ?c ?f ?d) (holds ?d ?f ?x) (bound ?x ?v)]
+    [(has ?o ?f ?v) [?o :container true] [?f :key true] [?e :name "[]"] (holds ?o ?e ?v)]
+    [(has ?o ?f ?v) [?o :container true] [?f :name "[]"] (holds ?o ?k ?v) [?k :element true]]
+    [(has ?o ?f ?v) [?o :container true] (not [?o :mapping true]) [?f :name "[*]"] (holds ?o ?k ?v) [?k :element true]]
+    [(has ?o ?f ?v) [?o :mapping true] [?f :name "[*]"] [?k :name "[key]"] (holds ?o ?k ?v)]
+
+    ;; What a function in a class is for an instance.
+    [(bound ?x ?v) [?x :binds ?v] (not [?x :property true])]
+    [(bound ?x ?v) [?x :property true] [?x :returns ?r] (at ?r ?v)]
+    [(bound ?x ?v) (at _ ?x) (not [?x :binds]) [?x :name ?n] [?v :name ?n]]
+
+    ;; The class from which a class has a name.
+    [(supplies ?c ?f ?d) [?c :class true] [?s :slot/of ?c] [?s :slot/field ?f] [?s :slot/of ?d]]
+    [(supplies ?c ?f ?d) [?s :store/base ?b] (at ?b ?c) [?c :class true] [?s :store/field ?f] [?c :instance ?i] [?d :instance ?i]]
+    [(supplies ?c ?f ?d) [?c :base ?b] (at ?b ?e) (supplies ?e ?f ?d) (not-join [?c ?f] [?s :slot/of ?c] [?s :slot/field ?f])]
+
+    [(extends ?c ?d) [?c :instance ?i] [?d :instance ?i]]
+    [(extends ?c ?d) [?c :base ?b] (at ?b ?e) (extends ?e ?d)]
+
+    [(edge ?a ?b) (target ?s ?g) [?s :in ?a] [?g :label ?b]]
+    [(edge ?a ?x) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?i) [?c :instance ?i] (supplies ?c ?f ?d) (holds ?d ?f ?x) [?x :property true] [?n :in ?a]]])
+
+(def ^:private container-methods
+  "What the methods of lists, sets and dicts do."
+  (concat
+   (for [[m i] {"append" 0 "add" 0 "appendleft" 0 "insert" 1 "setdefault" 1}] {:name m :of-containers true :adds i})
+   (for [m ["extend" "update" "extendleft"]] {:name m :of-containers true :adds-all true})
+   (for [m ["pop" "get" "popleft" "setdefault"]] {:name m :of-containers true :gives true})
+   (for [m ["copy"]] {:name m :of-containers true :itself true})
+   (for [m ["values" "items"]] {:name m :of-containers true})
+   (for [[m i] {"sub" [0 1] "subn" [0 1] "reduce" [0] "starmap" [0] "takewhile" [0] "dropwhile" [0] "filterfalse" [0] "accumulate" [1] "groupby" [1]
+                "call_soon" [0] "call_later" [1] "submit" [0] "apply" [0] "register" [0] "run_in_executor" [1] "to_thread" [0] "map" [0]}
+         i i]
+     {:name m :calls-argument i})
+   (for [[m k] {"Thread" "target" "Process" "target" "Timer" "function" "sort" "key" "groupby" "key" "nsmallest" "key" "nlargest" "key" "defaultdict" "default_factory"}]
+     {:name m :calls-keyword (str "['" k "']")})
+   [{:name "?" :unknown true} {:name "[]" :element true} {:name "[*]"} {:name "[key]"} {:name "__init__"} {:name "__call__"}]))
+
+(defn transaction
+  "The facts as data for an empty database with `schema`."
+  [facts]
+  (let [prefixes (volatile! []) ids (volatile! {}) made (volatile! 0) out (volatile! (transient []))
+        id (fn [name] (or (@ids name) (let [n (vswap! made inc)] (vswap! ids assoc name n) (vswap! out conj! [:db/add n :name name]) n)))
+        add (fn [e a v] (vswap! out conj! [:db/add e a v]))
+        row (fn [& avs] (let [e (vswap! made inc)] (doseq [[a v] (partition 2 avs)] (add e a v)) e))]
+    (doseq [m container-methods, [a v] (dissoc m :name)] (add (id (:name m)) a (if (= :calls-keyword a) (id v) v)))
+    (doseq [m container-methods] (id (:name m)))
+    (doseq [[op a b c d] facts]
+      (case op
+        (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee) (add (id a) op (id b))
+        :call (add (id a) :calls (id b))
+        :return (add (id a) :returns (id b))
+        :function (add (id a) :label (id b))
+        :base (add (id a) :base (id c))
+        (:module :class :class-method :property) (add (id a) op true)
+        :container (add (id a) :container true)
+        :mapping (do (add (id a) :container true) (add (id a) :mapping true))
+        :load (do (add (id a) :load/base (id b)) (add (id a) :load/field (id c)))
+        :from (do (add (id a) :from/module (id b)) (add (id a) :from/name (id c)))
+        :super (do (add (id a) :super/class (id b)) (add (id a) :super/field (id c)))
+        :decorated (do (add (id a) :decorated/node (id b)) (add (id a) :decorated/by (id c)))
+        :slot (row :slot/of (id a) :slot/field (id b) :slot/node (id c))
+        :store (row :store/base (id b) :store/field (id c) :store/node (id d))
+        :arg (row :arg/site (id a) :arg/index b :arg/node (id c))
+        :receives (row :receives/node (id a) :receives/class (id b) :receives/function (id c) :receives/kind d)
+        :load-prefix (vswap! prefixes conj [(row :prefix/node (id a) :prefix/base (id b)) c])
+        :keyword (row :keyword/site (id a) :keyword/name (id b) :keyword/node (id c))
+        :param (row :param/of (id a) :param/index b :param/node (id c))
+        :param-name (row :param-name/of (id a) :param-name/name (id b) :param-name/node (id c))
+        :rest (row :rest/of (id a) :rest/index b :rest/node (id c))
+        :setter (row :setter/of (id a) :setter/field (id b) :setter/function (id c))))
+    (when (seq @prefixes)
+      (doseq [name (distinct (keep (fn [[op _ b c]] (case op :slot b :store c nil)) facts)), [e start] @prefixes :when (.startsWith ^String name ^String start)]
+        (add e :prefix/of (id name))))
+    ;; what is stored under an unknown key can be under any that is read
+    (let [read (into #{} (keep (fn [[op _ _ c]] (when (= :load op) c))) facts)]
+      (doseq [[name n] @ids :when (re-matches #"(?s)\[('.*'|\d+)\]" name)]
+        (add n :element true)
+        (when (read name) (add n :key true))))
+    (persistent! @out)))
