@@ -42,22 +42,37 @@
   [env base name & arguments]
   (when base (call! env (fresh env) (load! env base name) arguments)))
 
+(defn- store! [{:keys [code scopes] :as env} object name from]
+  (let [t (fresh env) class (when (= object (:self env)) (some #(when (= :class (:kind %)) (:name %)) scopes))]
+    (fact env :store t object name from) (fact env :in t code)
+    (when class (fact env :stores class name))))
+
+(defn- hashed!
+  "The value at `key` is looked for among those of `object`."
+  [{:keys [code] :as env} key object]
+  (when (and key object) (let [t (fresh env)] (fact env :hashed t key object) (fact env :in t code))))
+
 (defn- key-of [name] (str "['" name "']"))
 
 (defn- container
   "A new list, dict or the like, with `slots` of what it holds."
   [env slots & [kind]]
   (let [t (fresh env)]
-    (fact env :new t t) (fact env (or kind :container) t)
+    (fact env :new t t) (fact env (if (= :hashing kind) :container (or kind :container)) t)
+    (when (= :hashing kind)
+      (fact env :hashing t)
+      (doseq [[_ node] slots] (hashed! env node t)))
+    (when (= :mapping kind)
+      (doseq [[name node] slots :when (= "[key]" name)] (hashed! env node t)))
     (doseq [[name node] slots :when node] (fact env :slot t name node))
     t))
 
 (defn- elements
   "What one gets when iterating."
-  [env node]
+  [env node & [async?]]
   (when node
-    (let [t (load! env node "[*]") it (calls-method env node "__iter__")]
-      (assign env t (calls-method env it "__next__"))
+    (let [t (load! env node "[*]") it (calls-method env node (if async? "__aiter__" "__iter__"))]
+      (assign env t (calls-method env it (if async? "__anext__" "__next__")))
       t)))
 
 ;; ---------------------------------------------------------------------------
@@ -108,8 +123,8 @@
 (defn- function!
   "The facts of a function or lambda called `name`. Defaults are values of the
   scope around it."
-  [{:keys [scopes] :as env} name node {:keys [class static? class-method? body]}]
-  (let [params (parameters env node) binds? (not static?)
+  [{:keys [scopes] :as env} name node {:keys [class static? class-method? creates? body]}]
+  (let [params (parameters env node) binds? (or creates? (not static?))
         lambda? (type? node "lambda")
         inner (scope env :function name (if lambda? [] body) (map :name params))
         inner (update inner :names (fn [names] (reduce (fn [m p] (update m p #(into [{:kind :variable}] %))) names (map :name params))))
@@ -119,14 +134,14 @@
         result (str name ":return")
         yields (if lambda? (nodes-in (field node "body") "yield") (mapcat #(nodes-in % "yield") body))
         returned (if (seq yields) (str name ":yields") result)
-        binds (when-not static? (str name "^"))]
+        binds (when (or (not static?) creates?) (str name "^"))]
     (fact env :function name name)
     (when binds
-      (fact env :function binds name) (fact env :binds name binds)
+      (fact env :function binds name) (fact env (if creates? :creates :binds) name binds)
       (when self
         (fact env :self binds (at (:name self)))
         ;; An instance of the class, or of one that has this method from it.
-        (when class (fact env :receives (at (:name self)) class name (if class-method? :class :instance)))))
+        (when class (fact env :receives (at (:name self)) class name (if (or creates? class-method?) :class :instance)))))
     (when class-method? (fact env :class-method name))
     (when (seq yields)
       (fact env :new returned returned) (fact env :container returned) (fact env :slot returned "[]" (str name ":yield")))
@@ -153,8 +168,9 @@
       (run! env' body))
     name))
 
-(defn- lambda-name [{:keys [code lambdas]}]
-  (str code ".<lambda" (get (vswap! lambdas update code (fnil inc 0)) code) ">"))
+(defn- lambda-name [{:keys [code scopes lambdas]}]
+  (let [{:keys [kind name]} (first scopes) around (if (= :class kind) name code)]
+    (str around ".<lambda" (get (vswap! lambdas update around (fnil inc 0)) around) ">")))
 
 (defn- decorated!
   "Bind what the decorators, from the last, make of the value at `node`."
@@ -168,6 +184,13 @@
                   t)
                 node)))
           node (reverse decorators)))
+
+(defn- empty-base?
+  "Whether a class of Python itself says nothing about its instances."
+  [{:keys [file scopes]} node]
+  (let [text (text-of file (if (type? node "subscript") (field node "value") node))]
+    (or (and (= "object" text) (nil? (variable scopes text)))
+        (re-matches #"(abc\.)?ABC|((typing|typing_extensions|t)\.)?(Generic|Protocol)" text))))
 
 (defn- definition! [{:keys [file scopes] :as env} node]
   (let [inner (undecorated node)
@@ -194,18 +217,19 @@
         (fact env :class name) (fact env :instance name (str name "()")) (fact env :new raw name)
         (doseq [variable (keys (:names scope))] (fact env :slot name variable (place scope variable)))
         (doseq [[i base] (map-indexed vector (:children (field inner "superclasses")))]
-          (case (:type base)
+          (case (if (empty-base? env base) "comment" (:type base))
             "keyword_argument" (value env (field base "value"))
             "comment" nil
             (when-let [n (value env (if (type? base "subscript") (field base "value") base))] (fact env :base name i n))))
         (run! env' body))
       (do (function! env name inner {:class class :body body
+                                     :creates? (and class (= "__new__" short))
                                      :static? (and class (or (plain "staticmethod") (= "__new__" short)))
                                      :class-method? (and class (or (plain "classmethod") (#{"__init_subclass__" "__class_getitem__"} short)))})
           (fact env :new raw name)
           (when (and class (or (some #(re-matches #"(functools\.)?(cached_)?property|(abc\.)?abstractproperty" (text-of file %)) decorators) (= "getter" (second method))))
             (fact env :property name))
-          (when (= "setter" (second method)) (fact env :setter class short name))))
+          (when (= "setter" (second method)) (fact env :setter name))))
     (when (seq other) (assign env to (decorated! env raw other)))))
 
 ;; ---------------------------------------------------------------------------
@@ -280,7 +304,12 @@
         joined (fn [nodes] (when-let [nodes (seq (remove nil? nodes))] (let [t (fresh env)] (doseq [n nodes] (assign env t n)) t)))]
     (case name
       ("list" "tuple" "set" "frozenset" "reversed" "iter")
-      (let [e (elements env a)] (when (= "reversed" name) (calls-method env a "__reversed__")) (container env [["[]" e]]))
+      (let [e (elements env a)] (when (= "reversed" name) (calls-method env a "__reversed__")) (container env [["[]" e]] (when (#{"set" "frozenset"} name) :hashing)))
+      "property" (let [t (fresh env)]
+                   (fact env :new t t)
+                   (some->> (or a (options "fget")) (fact env :gets t))
+                   (some->> (or b (options "fset")) (fact env :sets t))
+                   t)
       "sorted" (let [e (elements env a)] (apply-to (options "key") e) (calls-method env e "__lt__" e) (container env [["[]" e]]))
       ("min" "max") (let [e (joined (if (next given) given [(elements env a)]))] (apply-to (options "key") e) (joined [e (options "default")]))
       ("any" "all" "sum") (do (elements env a) nil)
@@ -295,7 +324,7 @@
                                     (load! env a k)
                                     (when-let [p (not-empty (prefix (nth (vec arguments) 1 nil)))]
                                       (let [t (fresh env)] (fact env :load-prefix t a p) (fact env :in t (:code env)) t))) c]))
-      "setattr" (when-let [k (constant 1)] (when (and a c) (fact env :store (fresh env) a k c)))
+      "setattr" (when-let [k (constant 1)] (when a (store! env a k c)))
       "hasattr" nil
       "type" (when-not b (load! env a "__class__"))
       "vars" nil
@@ -306,6 +335,8 @@
 (def ^:private operators
   {"+" "add" "-" "sub" "*" "mul" "/" "truediv" "//" "floordiv" "%" "mod" "**" "pow" "@" "matmul" "&" "and" "|" "or" "^" "xor" "<<" "lshift" ">>" "rshift"
    "<" "lt" ">" "gt" "<=" "le" ">=" "ge" "==" "eq" "!=" "ne"})
+
+(defn- async? [{:keys [file]} node] (boolean (re-find #"^async\b" (text-of file node))))
 
 (defn- between [{:keys [file]} a b] (str/trim (text-of file {:from (:to a) :to (:from b)})))
 
@@ -323,14 +354,14 @@
         inner (assoc env :scopes (cons {:kind :function :name name :names (into {} (map (fn [n] [n [{:kind :variable}]])) names)} scopes))]
     (reduce (fn [first? c]
               (case (:type c)
-                "for_in_clause" (do (bind! inner (field c "left") (elements env (value (if first? env inner) (field c "right")))) false)
+                "for_in_clause" (do (bind! inner (field c "left") (elements env (value (if first? env inner) (field c "right")) (async? inner c))) false)
                 "if_clause" (do (run! inner (:children c)) first?)
                 first?))
             true clauses)
     (let [body (field node "body")]
       (if (type? body "pair")
         (container env [["[key]" (value inner (field body "key"))] ["[]" (value inner (field body "value"))]] :mapping)
-        (container env [["[]" (value inner body)]])))))
+        (container env [["[]" (value inner body)]] (when (type? node "set_comprehension") :hashing))))))
 
 (defn- super? [{:keys [file scopes]} node]
   (and (type? node "call") (= "super" (text-of file (field node "function"))) (nil? (variable scopes "super"))))
@@ -361,6 +392,7 @@
                         (do (calls-method env object "__getitem__") object)
                         (let [t (load! env object (subscript-name env index))]
                           (assign env t (calls-method env object "__getitem__" (first i)))
+                          (hashed! env (first i) object)
                           t))))
       "call" (let [f (field node "function") arguments (field node "arguments") name (text f)]
                (if (and (type? f "identifier") (nil? (variable scopes name)) (not (:star? file)))
@@ -388,7 +420,7 @@
                               (dotimes [i (dec (count nodes))]
                                 (let [op (between env (nth nodes i) (nth nodes (inc i))) l (values i) r (values (inc i))]
                                   (case op
-                                    ("in" "not in") (calls-method env r "__contains__" l)
+                                    ("in" "not in") (do (calls-method env r "__contains__" l) (hashed! env l r))
                                     ("is" "is not") nil
                                     (when-let [op (operators op)] (calls-method env l (str "__" op "__") r)))))
                               nil)
@@ -397,7 +429,8 @@
       ("list" "tuple" "set" "expression_list")
       (container env (map-indexed (fn [i n] (if (type? n "list_splat") ["[]" (elements env (of (first (:children n))))]
                                                 [(if (type? node "set") "[]" (str "[" i "]")) (of n)]))
-                                  (remove #(type? % "comment") (:children node))))
+                                  (remove #(type? % "comment") (:children node)))
+                 (when (type? node "set") :hashing))
       "dictionary" (container env (doall (mapcat (fn [n] (case (:type n)
                                                     "pair" (let [k (field n "key")] [["[key]" (of k)] [(subscript-name env [k]) (of (field n "value"))]])
                                                     "dictionary_splat" (let [v (of (first (:children n)))] [["[]" (load! env v "[]")]])
@@ -408,7 +441,7 @@
                 (assign env (str code ":yield") (if from? (elements env v) v))
                 nil)
       "string" (do (doseq [i (typed node "interpolation")]
-                     (some-> (of (field i "expression")) (as-> v (calls-method env v "__str__"))) (run! env (typed i "format_specifier"))) nil)
+                     (some-> (of (field i "expression")) (as-> v (calls-method env v (if (re-find #"!r\s*[:}]" (text i)) "__repr__" "__format__")))) (run! env (typed i "format_specifier"))) nil)
       ("comment" "integer" "float" "none" "true" "false" "ellipsis" "keyword_separator") nil
       "assignment" (do (run! env [node]) nil)
       ("type") nil
@@ -423,10 +456,11 @@
   (case (:type target)
     "identifier" (assign env (variable scopes (text-of file target)) from)
     "attribute" (let [object (value env (field target "object"))]
-                  (when (and object from) (fact env :store (fresh env) object (text-of file (field target "attribute")) from) ))
+                  (when object (store! env object (text-of file (field target "attribute")) from)))
     "subscript" (let [object (value env (field target "value")) index (filter #(= "subscript" (:field %)) (:children target)) i (doall (map #(value env %) index))]
                   (when object
-                    (when from (fact env :store (fresh env) object (subscript-name env index) from))
+                    (when from (store! env object (subscript-name env index) from))
+                    (hashed! env (first i) object)
                     (calls-method env object "__setitem__" (first i) from)))
     ("pattern_list" "tuple_pattern" "list_pattern" "tuple" "list" "expression_list")
     (let [parts (remove #(type? % "comment") (:children target)) splat (first (keep-indexed (fn [i n] (when (type? n "list_splat_pattern") i)) parts))
@@ -455,15 +489,14 @@
         "augmented_assignment" (let [left (field node "left") right (field node "right") l (of left) r (of right) op (operators (str/replace (between env left right) "=" ""))]
                                  (when op
                                    (bind! env left (calls-method env l (str "__i" op "__") r))
-                                   (bind! env left (calls-method env l (str "__" op "__") r))
-                                   (when (and l r (= "add" op)) (some->> (load! env r "[*]") (fact env :store (fresh env) l "[]")))))
+                                   (when (and l r (= "add" op)) (some->> (load! env r "[*]") (store! env l "[]")))))
         "return_statement" (doseq [n (:children node)] (assign env (str code ":return") (of n)))
-        "for_statement" (do (bind! env (field node "left") (elements env (of (field node "right"))))
+        "for_statement" (do (bind! env (field node "left") (elements env (of (field node "right")) (async? env node)))
                             (inner (keep #(field node %) ["body" "alternative"])))
         "with_statement" (do (doseq [item (mapcat :children (typed node "with_clause"))]
                                (let [n (field item "value") as (when (type? n "as_pattern") n) v (of (if as (first (:children as)) n))
-                                     entered (calls-method env v "__enter__") held (when v (load! env v "[]"))]
-                                 (calls-method env v "__exit__")
+                                     entered (calls-method env v (if (async? env node) "__aenter__" "__enter__")) held (when v (load! env v "[]"))]
+                                 (calls-method env v (if (async? env node) "__aexit__" "__exit__"))
                                  (when as (let [t (fresh env)] (assign env t entered) (assign env t held) (bind! env (first (typed as "as_pattern_target")) t)))))
                              (inner [(field node "body")]))
         ("except_clause" "except_group_clause")
@@ -488,7 +521,14 @@
               (let [[name as] (if (type? n "aliased_import") [(field n "name") (field n "alias")] [n n])]
                 (fact env :from (variable scopes (text-of file as)) from (text-of file name))))))
         ("comment" "pass_statement" "break_statement" "continue_statement" "global_statement" "nonlocal_statement" "future_import_statement" "type_alias_statement") nil
-        ("expression_statement" "block" "else_clause" "finally_clause" "try_statement" "module" "raise_statement" "assert_statement" "delete_statement"
+        "delete_statement"
+        (doseq [n (mapcat #(if (type? % "expression_list") (:children %) [%]) (:children node))]
+          (case (:type n)
+            "subscript" (let [object (of (field n "value")) index (doall (map of (filter #(= "subscript" (:field %)) (:children n))))]
+                          (calls-method env object "__delitem__" (first index)) (hashed! env (first index) object))
+            "attribute" (calls-method env (of (field n "object")) "__delattr__")
+            (of n)))
+        ("expression_statement" "block" "else_clause" "finally_clause" "try_statement" "module" "raise_statement" "assert_statement"
                                 "match_statement" "case_clause" "case_pattern" "print_statement" "format_specifier")
         (inner (:children node))
         (of node)))))
