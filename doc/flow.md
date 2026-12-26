@@ -62,9 +62,14 @@ gave, so decorators do not mix up what they decorate. `isinstance` narrows what 
 variable has. Some functions of the standard library are known, like
 `functools.partial` and `itertools.chain`.
 
-An object is known by its class, a list or dict by where it was made. The order of
-statements does not matter, but for `isinstance`. So the rules can say that
-something is called which never is, and dead code counts.
+A variable has what the assignments before give it: `x = one`, then `x = two`, and
+`x()` calls `two`. A branch that returns or raises does not count for what comes
+after, nor one whose condition is a constant that never holds. For a variable that
+other functions read or set, all its assignments count everywhere.
+
+An object is known by its class, a list or dict by where it was made. What one
+method stores in an attribute, every method finds, in all objects of the class. So
+the rules can say that something is called which never is.
 
 ## How good is it?
 

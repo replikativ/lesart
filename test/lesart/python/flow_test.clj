@@ -52,6 +52,8 @@
     (is (= #{"B.run"} (called-by "f" "from abc import ABC, abstractmethod" "class A(ABC):" "  @abstractmethod" "  def run(self): ..." "class B(A):" "  def run(self): pass"
                                  "def f(x: A): x.run()"))
         "Nothing calls an abstract method"))
+  (testing "after isinstance, also if nobody calls the function"
+    (is (= #{"A.go"} (called-by "f" "class A:" "  def go(self): pass" "def f(x):" "  if isinstance(x, A): x.go()" "  x.go()"))))
   (testing "after isinstance"
     (let [f (fn [& lines] (apply called-by "f" (concat ["class A:" "  def go(self): pass" "class B:" "  def go(self): pass" "def f(x):"] lines ["f(A())" "f(B())"])))]
       (is (= #{"A.go" "B.go"} (f "  x.go()")))
@@ -61,6 +63,36 @@
       (is (= #{"A.go"} (f "  if not isinstance(x, A): raise ValueError(x)" "  x.go()")))
       (is (= #{} (f "  if isinstance(x, str): x.go()")))
       (is (= #{"A.go" "B.go"} (f "  if isinstance(x, A):" "    x = B()" "    x.go()" "  x.go()"))))))
+
+(deftest the-order-of-statements
+  (let [f (fn [& lines] (apply called-by "f" (concat ["def one(): pass" "def two(): pass" "def three(): pass" "def f(k):"] lines)))]
+    (testing "a new value replaces the one before"
+      (is (= #{"two"} (f "  x = one" "  x = two" "  x()")))
+      (is (= #{"one" "two"} (f "  x = one" "  x()" "  x = two" "  x()")))
+      (is (= #{"one"} (f "  x = one" "  y = x" "  x = two" "  y()")))
+      (is (= #{"two"} (f "  x = one" "  x = y = two" "  x()" "  y()")))
+      (is (= #{"two"} (f "  y = one" "  x = y = two" "  y()"))))
+    (testing "after branches"
+      (is (= #{"one" "two"} (f "  x = one" "  if k: x = two" "  x()")))
+      (is (= #{"two" "three"} (f "  x = one" "  if k: x = two" "  else: x = three" "  x()")))
+      (is (= #{"one"} (f "  x = one" "  if k:" "    x = two" "    return" "  x()")))
+      (is (= #{"three"} (f "  x = one" "  if k: x = two" "  elif k > 1: raise k" "  x = three" "  x()"))))
+    (testing "in loops and where something can fail"
+      (is (= #{"one" "two"} (f "  x = one" "  for i in k:" "    x()" "    x = two")))
+      (is (= #{"one" "two"} (f "  x = one" "  while k:" "    x = two" "  x()")))
+      (is (= #{"one" "two"} (f "  x = one" "  try:" "    x = two" "  except E: pass" "  x()")))
+      (is (= #{"one" "two"} (f "  x = one" "  if (x := two) and k: pass" "  x()"))))
+    (testing "not for a variable that a function inside reads"
+      (is (= #{"f.g"} (f "  x = one" "  def g(): x()" "  x = two" "  g()")))
+      (is (= #{"one" "two"} (called-by "f.g" "def one(): pass" "def two(): pass" "def f():" "  x = one" "  def g(): x()" "  x = two" "  g()"))))
+    (testing "nor for one that another function sets"
+      (is (= #{"f.g" "one" "two"} (f "  x = one" "  def g():" "    nonlocal x" "    x = two" "  g()" "  x()"))))
+    (testing "what is after `isinstance` ends with a new value"
+      (is (= #{"A.go" "B.go"} (called-by "f" "class A:" "  def go(self): pass" "class B:" "  def go(self): pass" "def f(x):" "  assert isinstance(x, A)" "  x.go()" "  x = B()" "  x.go()" "f(A())")))
+      (is (= #{"B.go"} (called-by "f" "class A:" "  def go(self): pass" "class B:" "  def go(self): pass" "def f(x):" "  if isinstance(x, A):" "    x = B()" "    x.go()" "f(A())"))))
+    (testing "a condition that is always the same"
+      (is (= #{"one"} (f "  n = 86" "  if 7 * 42 - n > 200: x = one" "  else: x = two" "  x()")))
+      (is (= #{"two"} (f "  s = 'ABC'" "  x = one if s[1] == 'A' else two" "  x()"))))))
 
 (deftest what-python-calls-by-itself
   (let [class (fn [& methods] (cons "class A:" (map #(str "  def " % "(self, *a): return self") methods)))

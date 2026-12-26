@@ -17,7 +17,7 @@
 (def ^:private targets @#'python/targets)
 (def ^:private module-parts @#'python/module-parts)
 
-(declare narrowed value bind! run! annotate subscript-name store!)
+(declare narrowed truthy? value bind! run! annotate subscript-name store!)
 
 (defn- fact [env & fact] (vswap! (:facts env) conj! (vec fact)) nil)
 
@@ -130,7 +130,7 @@
         inner (update inner :names (fn [names] (reduce (fn [m p] (update m p #(into [{:kind :variable}] %))) names (map :name params))))
         at #(place inner %)
         self (when binds? (first (filter #(= :any (:kind %)) params)))
-        env' (cond-> (assoc env :scopes (cons inner scopes) :code name :narrowed nil) (and class self) (assoc :self (at (:name self))))
+        env' (cond-> (assoc env :scopes (cons inner scopes) :code name :narrowed nil :versions nil) (and class self) (assoc :self (at (:name self))))
         result (str name ":return")
         yields (if lambda? (nodes-in (field node "body") "yield") (mapcat #(nodes-in % "yield") body))
         returned (if (seq yields) (str name ":yields") result)
@@ -439,6 +439,80 @@
 (defn- either [env nodes]
   (when-let [nodes (seq (remove nil? nodes))] (let [t (fresh env)] (doseq [n nodes] (assign env t n)) t)))
 
+(defn- now
+  "Where the value is that the variable at `place` has at this point."
+  [{:keys [versions narrowed]} place]
+  (let [version (get versions place place)] (get narrowed version version)))
+
+(defn- versioned?
+  "Whether only the code that is being read changes a variable of this name, so
+  that an assignment tells what it is from there on."
+  [{:keys [file scopes]} name]
+  (and (contains? (:names (first scopes)) name) (not (contains? (:shared file) name))))
+
+(defn- forgetting
+  "Not to rely on a point in time for the variables that `nodes` bind."
+  [{:keys [file scopes] :as env} nodes]
+  (let [names (keys (bindings file nodes))]
+    (if (and (empty? (:versions env)) (empty? (:narrowed env))) env
+        (reduce (fn [env name]
+                  (let [place (variable scopes name)] (-> env (update :versions dissoc place) (update :narrowed dissoc place))))
+                env names))))
+
+(defn- joined
+  "What is known after branches that ended with `envs`."
+  [env [one & more :as envs]]
+  (cond (nil? one) (assoc env :left? true)
+        (nil? more) one
+        :else (assoc env :versions
+                     (into {} (keep (fn [place]
+                                      (let [found (distinct (map #(get (:versions %) place place) envs))]
+                                        (cond (= [place] found) nil
+                                              (nil? (next found)) [place (first found)]
+                                              :else (let [t (fresh env)] (doseq [v found] (assign env t v)) [place t])))))
+                           (into #{} (mapcat (comp keys :versions)) envs)))))
+
+(defn- constant
+  "`[value]` if an expression has the same one whenever it runs."
+  [{:keys [file scopes] :as env} node]
+  (let [of #(constant env %) text #(text-of file %)
+        both (fn [f a b] (when-let [[x] (of a)] (when-let [[y] (of b)] (f x y))))
+        number? int?]
+    (case (:type node)
+      "integer" (some-> (parse-long (text node)) vector)
+      "string" (let [[start & more] (:children node)]
+                 (when (and (re-matches #"['\"]+" (text start)) (every? #(type? % "string_content" "string_end") more) (not (str/includes? (text node) "\\")))
+                   [(str/join (map text (typed node "string_content")))]))
+      "true" [true] "false" [false] "none" [nil]
+      "identifier" (some->> (variable scopes (text node)) (get (:versions env)) (get @(:constants env)))
+      "parenthesized_expression" (when (= 1 (count (:children node))) (of (first (:children node))))
+      "unary_operator" (when-let [[x] (of (first (:children node)))] (when (and (number? x) (str/starts-with? (text node) "-")) [(- x)]))
+      "not_operator" (when-let [[x] (of (first (:children node)))] [(not (truthy? x))])
+      "binary_operator" (let [[a b] (:children node)]
+                          (both (fn [x y]
+                                  (let [op (between env a b)]
+                                    (cond (and (number? x) (number? y))
+                                          (case op "+" [(+' x y)] "-" [(-' x y)] "*" [(*' x y)] ("//" "%") (when-not (zero? y) [(if (= "%" op) (mod x y) (long (Math/floorDiv (long x) (long y))))]) nil)
+                                          (and (string? x) (string? y) (= "+" op)) [(str x y)])))
+                                a b))
+      "comparison_operator" (let [[a b & more] (:children node)]
+                              (when-not more
+                                (both (fn [x y]
+                                        (let [op (between env a b) order (when (or (and (number? x) (number? y)) (and (string? x) (string? y))) (compare x y))]
+                                          (case op
+                                            ("==" "is") [(= x y)] ("!=" "is not") [(not= x y)]
+                                            "<" (when order [(neg? order)]) ">" (when order [(pos? order)]) "<=" (when order [(<= order 0)]) ">=" (when order [(>= order 0)])
+                                            "in" (when (and (string? x) (string? y)) [(str/includes? y x)])
+                                            "not in" (when (and (string? x) (string? y)) [(not (str/includes? y x))])
+                                            nil)))
+                                      a b)))
+      "subscript" (let [[s] (of (field node "value")) i (first (filter #(= "subscript" (:field %)) (:children node)))]
+                    (when (string? s)
+                      (when-let [[i] (of i)] (when (and (number? i) (<= 0 i) (< i (count s))) [(subs s i (inc i))]))))
+      nil)))
+
+(defn- truthy? [x] (not (or (nil? x) (false? x) (= 0 x) (= "" x))))
+
 (defn- narrowed
   "The environment where `condition` was `held?`: `isinstance` tells which of the
   values that a variable has are left. Not if `nodes` give it another one."
@@ -452,18 +526,13 @@
       "call" (let [[x class & more] (remove #(type? % "comment") (:children (field condition "arguments")))
                    v (when (and (= "isinstance" (text (field condition "function"))) class (empty? more) (nil? (variable scopes "isinstance")) (type? x "identifier"))
                        (variable scopes (text x)))]
-               (if (or (nil? v) (contains? (bindings file nodes) (text x)))
+               (if (or (nil? v) (and (not (versioned? env (text x))) (contains? (bindings file nodes) (text x))))
                  env
                  (let [t (fresh env)]
-                   (fact env (if held? :only :except) t (get (:narrowed env) v v))
+                   (fact env (if held? :only :except) t (now env v))
                    (doseq [c (if (type? class "tuple") (:children class) [class])] (some->> (value env c) (fact env :class-of t)))
-                   (assoc-in env [:narrowed v] t))))
+                   (assoc-in env [:narrowed (get (:versions env) v v)] t))))
       env)))
-
-(defn- leaves?
-  "Whether nothing after these statements runs once they did."
-  [nodes]
-  (some #(type? % "return_statement" "raise_statement" "continue_statement" "break_statement") nodes))
 
 (defn- super? [{:keys [file scopes]} node]
   (and (type? node "call") (= "super" (text-of file (field node "function"))) (nil? (variable scopes "super"))))
@@ -475,7 +544,7 @@
         any (fn [nodes] (either env (mapv of nodes)))]
     (case (:type node)
       "identifier" (let [name (text node)]
-                     (or (when-let [v (variable scopes name)] (get (:narrowed env) v v))
+                     (or (some->> (variable scopes name) (now env))
                          (if (:star? file)
                            (do (fact env :new module module) (load! env module name))
                            (when-not (#{"None" "True" "False"} name) (fact env :new (str "?" name) "?") (str "?" name)))))
@@ -527,7 +596,9 @@
       "lambda" (let [name (lambda-name env) t (fresh env)] (function! env name node {}) (fact env :new t name) t)
       ("parenthesized_expression" "await") (last (map of (:children node)))
       "named_expression" (let [v (of (field node "value"))] (bind! env (field node "name") v) v)
-      "conditional_expression" (let [[a c b] (:children node)] (of c) (either env [(value (narrowed env c true) a) (value (narrowed env c false) b)]))
+      "conditional_expression" (let [[a c b] (:children node) [known :as known?] (constant env c)]
+                                 (of c)
+                                 (if known? (of (if (truthy? known) a b)) (either env [(value (narrowed env c true) a) (value (narrowed env c false) b)])))
       "boolean_operator" (let [[a b] (:children node)]
                            (either env [(of a) (value (narrowed env a (not= "or" (between env a b))) b)]))
       "binary_operator" (let [[a b] (:children node) op (operators (between env a b)) l (of a) r (of b)]
@@ -634,95 +705,139 @@
                             (matches! env m nil))))
       nil)))
 
-(defn- run!
-  "The facts of statements."
-  [{:keys [file scopes module code] :as env} nodes]
-  (when-let [[node & later] (seq nodes)]
-    (let [of #(value env %) inner #(run! env %)
-          truth (fn [n] (some-> n of (as-> v (calls-method env v "__bool__"))))]
-      (case (:type node)
-        ("function_definition" "class_definition" "decorated_definition") (definition! env node)
-        "assignment" (let [right (field node "right") v (when right (if (type? right "assignment") (do (inner [right]) (value env (field right "left"))) (of right)))
-                           left (field node "left")]
-                       (when-let [t (field node "type")] (when (type? left "identifier") (annotate env (variable scopes (text-of file left)) t)))
-                       (when (and right (type? left "identifier") (type? right "subscript")
+(defn- assigned
+  "What is known once the variable `name` has the value at `v`, which is that of
+  `node`."
+  [{:keys [scopes] :as env} name v node]
+  (if (versioned? env name)
+    (let [t (fresh env) known (some->> node (constant env))]
+      (assign env t v)
+      (when known (vswap! (:constants env) assoc t known))
+      (assoc-in env [:versions (variable scopes name)] t))
+    env))
+
+(defn- statement!
+  "The facts of a statement. Answers what is known after it, or nil if that is
+  what was, but for the variables that it binds."
+  [{:keys [file scopes module code] :as env} node]
+  (let [of #(value env %) inner #(do (run! env %) nil)
+        truth (fn [n] (some-> n of (as-> v (calls-method env v "__bool__"))))]
+    (case (:type node)
+      ("function_definition" "class_definition" "decorated_definition") (do (definition! env node) nil)
+      "assignment" (let [right (field node "right") chain? (type? right "assignment")
+                         env (if chain? (run! env [right]) env)
+                         v (when right (value env (if chain? (field right "left") right)))
+                         left (field node "left")]
+                     (when-let [t (field node "type")] (when (type? left "identifier") (annotate env (variable scopes (text-of file left)) t)))
+                     (when (and right (type? left "identifier"))
+                       (vswap! (:last-values env) assoc (variable scopes (text-of file left)) right))
+                     (bind! env left v)
+                     (let [name (when (type? left "identifier") (text-of file left))
+                           after (cond (or (nil? right) (type? left "attribute" "subscript")) env
+                                       (and name (nil? (field node "type"))) (assigned env name v right)
+                                       :else (forgetting env [node]))]
+                       (when (and name right (type? right "subscript")
                                   (#{"Union" "Optional" "Iterable" "Iterator" "AsyncIterable" "AsyncIterator" "List" "Dict" "Sequence" "Mapping" "Tuple" "list" "dict" "tuple" "Annotated"}
                                    (short-name env (field right "value"))))
-                         (let [t (fresh env)] (fact env :type-alias (variable scopes (text-of file left)) t) (annotate env t right)))
-                       (when (and right (type? left "identifier"))
-                         (vswap! (:last-values env) assoc (variable scopes (text-of file left)) right))
-                       (bind! env left v))
-        "augmented_assignment" (let [left (field node "left") right (field node "right") l (of left) r (of right) op (operators (str/replace (between env left right) "=" ""))]
-                                 (when op
-                                   (bind! env left (calls-method env l (str "__i" op "__") r))
-                                   (when (and l r (= "add" op)) (some->> (load! env r "[*]") (store! env l "[]")))))
-        "return_statement" (doseq [n (:children node)] (assign env (str code ":return") (of n)))
-        "for_statement" (do (bind! env (field node "left") (elements env (of (field node "right")) (async? env node)))
-                            (inner (keep #(field node %) ["body" "alternative"])))
-        "with_statement" (do (doseq [item (mapcat :children (typed node "with_clause"))]
-                               (let [n (field item "value") as (when (type? n "as_pattern") n) v (of (if as (first (:children as)) n))
-                                     entered (calls-method env v (if (async? env node) "__aenter__" "__enter__")) held (when v (load! env v "[]"))]
-                                 (calls-method env v (if (async? env node) "__aexit__" "__exit__"))
-                                 (when as (let [t (fresh env)] (assign env t entered) (assign env t held) (bind! env (first (typed as "as_pattern_target")) t)))))
-                             (inner [(field node "body")]))
-        ("except_clause" "except_group_clause")
-        (let [[head & more] (:children node)]
-          (if (type? head "as_pattern")
-            (let [[e target] (:children head) t (fresh env)]
-              (doseq [n (if (type? e "tuple") (:children e) [e])] (some->> (of n) (fact env :typed t)))
-              (bind! env target t) (inner more))
-            (inner (:children node))))
-        "if_statement"
-        (reduce (fn [env n]
-                  (let [condition (field n "condition") body (if (type? n "else_clause") n (field n "consequence"))]
-                    (some-> condition (->> (value env)) (as-> v (calls-method env v "__bool__")))
-                    (run! (if condition (narrowed env condition true [body]) env) (if (type? n "else_clause") (:children n) [body]))
-                    (if condition (narrowed env condition false) env)))
-                env (cons node (filter #(= "alternative" (:field %)) (:children node))))
-        "while_statement"
-        (let [condition (field node "condition")]
-          (truth condition)
-          (run! (narrowed env condition true [(field node "body")]) [(field node "body")])
-          (inner (filter #(= "alternative" (:field %)) (:children node))))
-        ("import_statement")
-        (doseq [n (filter #(= "name" (:field %)) (:children node))]
-          (if (type? n "aliased_import")
-            (fact env :import (variable scopes (text-of file (field n "alias"))) (text-of file (field n "name")))
-            (let [root (first (str/split (text-of file n) #"\."))] (fact env :import (variable scopes root) root))))
-        "import_from_statement"
-        (when-let [from (absolute file (field node "module_name"))]
-          (if (seq (typed node "wildcard_import"))
-            (fact env :star module from)
-            (doseq [n (filter #(= "name" (:field %)) (:children node))]
-              (let [[name as] (if (type? n "aliased_import") [(field n "name") (field n "alias")] [n n])]
-                (fact env :from (variable scopes (text-of file as)) from (text-of file name))))))
-        ("comment" "pass_statement" "break_statement" "continue_statement" "global_statement" "nonlocal_statement" "future_import_statement" "type_alias_statement") nil
-        "delete_statement"
-        (doseq [n (mapcat #(if (type? % "expression_list") (:children %) [%]) (:children node))]
-          (case (:type n)
-            "subscript" (let [object (of (field n "value")) index (doall (map of (filter #(= "subscript" (:field %)) (:children n))))]
-                          (calls-method env object "__delitem__" (first index)) (hashed! env (first index) object))
-            "attribute" (calls-method env (of (field n "object")) "__delattr__")
-            (of n)))
-        "raise_statement" (let [[e & more] (doall (map of (:children node)))]
-                            (when e (let [t (fresh env)] (fact env :raises t e) (fact env :in t code))))
-        "case_clause" (let [subject (get @(:last-values env) :subject)]
-                        (doseq [n (:children node)]
-                          (if (type? n "case_pattern") (matches! env n subject) (inner [n]))))
-        "match_statement" (let [subject (either env (doall (map of (filter #(= "subject" (:field %)) (:children node)))))]
-                            (vswap! (:last-values env) assoc :subject subject)
-                            (doseq [n (:children node) :when (not= "subject" (:field n))]
-                              (doseq [c (if (type? n "block") (:children n) [n])]
-                                (vswap! (:last-values env) assoc :subject subject)
-                                (inner [c]))))
-        ("expression_statement" "block" "else_clause" "finally_clause" "try_statement" "module" "assert_statement"
-                                "print_statement" "format_specifier")
-        (inner (:children node))
-        (of node))
-      (recur (if (and (type? node "if_statement") (nil? (field node "alternative")) (leaves? (:children (field node "consequence"))))
-               (narrowed env (field node "condition") false later)
-               env)
-             later))))
+                         (let [t (fresh env) place (variable scopes name)]
+                           (doseq [p (distinct [place (now after place)])] (fact env :type-alias p t))
+                           (annotate env t right)))
+                       after))
+      "augmented_assignment" (let [left (field node "left") right (field node "right") l (of left) r (of right) op (operators (str/replace (between env left right) "=" ""))]
+                               (when op
+                                 (let [result (calls-method env l (str "__i" op "__") r)]
+                                   (bind! env left result)
+                                   (when (and l r (= "add" op)) (some->> (load! env r "[*]") (store! env l "[]")))
+                                   (when (type? left "identifier")
+                                     (assigned env (text-of file left) (either env [l result]) nil)))))
+      "return_statement" (do (doseq [n (:children node)] (assign env (str code ":return") (of n))) (assoc env :left? true))
+      ("break_statement" "continue_statement") (assoc env :left? true)
+      "for_statement" (let [from (of (field node "right")) env (forgetting env [node])]
+                        (bind! env (field node "left") (elements env from (async? env node)))
+                        (doseq [part ["body" "alternative"]] (some->> (field node part) vector (run! env)))
+                        env)
+      "with_statement" (do (doseq [item (mapcat :children (typed node "with_clause"))]
+                             (let [n (field item "value") as (when (type? n "as_pattern") n) v (of (if as (first (:children as)) n))
+                                   entered (calls-method env v (if (async? env node) "__aenter__" "__enter__")) held (when v (load! env v "[]"))]
+                               (calls-method env v (if (async? env node) "__aexit__" "__exit__"))
+                               (when as (let [t (fresh env)] (assign env t entered) (assign env t held) (bind! env (first (typed as "as_pattern_target")) t)))))
+                           (run! (forgetting env [node]) [(field node "body")])
+                           nil)
+      "try_statement" (let [[body & more] (:children node) after (forgetting env [node])]
+                        (run! env [body])
+                        (doseq [n more] (run! after [n]))
+                        after)
+      ("except_clause" "except_group_clause")
+      (let [[head & more] (:children node)]
+        (if (type? head "as_pattern")
+          (let [[e target] (:children head) t (fresh env)]
+            (doseq [n (if (type? e "tuple") (:children e) [e])] (some->> (of n) (fact env :typed t)))
+            (bind! env target t) (inner more))
+          (inner (:children node))))
+      "if_statement"
+      (loop [[n & more] (cons node (filter #(= "alternative" (:field %)) (:children node))) env' env ended []]
+        (let [condition (when n (field n "condition")) [known :as known?] (some->> condition (constant env'))]
+          (some-> condition (->> (value env')) (as-> v (calls-method env' v "__bool__")))
+          (cond (nil? n) (joined env (remove :left? (conj ended env')))
+                (type? n "else_clause") (joined env (remove :left? (conj ended (run! env' (:children n)))))
+                (and known? (not (truthy? known))) (recur more env' ended)
+                :else (let [body [(field n "consequence")] ended (conj ended (run! (narrowed env' condition true body) body))]
+                        (if known?
+                          (joined env (remove :left? ended))
+                          (recur more (narrowed env' condition false body) ended))))))
+      "while_statement"
+      (let [env (forgetting env [node]) condition (field node "condition") body [(field node "body")]]
+        (some->> (value env condition) (#(calls-method env % "__bool__")))
+        (run! (narrowed env condition true body) body)
+        (run! env (filter #(= "alternative" (:field %)) (:children node)))
+        env)
+      ("import_statement")
+      (doseq [n (filter #(= "name" (:field %)) (:children node))]
+        (if (type? n "aliased_import")
+          (fact env :import (variable scopes (text-of file (field n "alias"))) (text-of file (field n "name")))
+          (let [root (first (str/split (text-of file n) #"\."))] (fact env :import (variable scopes root) root))))
+      "import_from_statement"
+      (when-let [from (absolute file (field node "module_name"))]
+        (if (seq (typed node "wildcard_import"))
+          (fact env :star module from)
+          (doseq [n (filter #(= "name" (:field %)) (:children node))]
+            (let [[name as] (if (type? n "aliased_import") [(field n "name") (field n "alias")] [n n])]
+              (fact env :from (variable scopes (text-of file as)) from (text-of file name))))))
+      ("comment" "pass_statement" "global_statement" "nonlocal_statement" "future_import_statement" "type_alias_statement") nil
+      "delete_statement"
+      (doseq [n (mapcat #(if (type? % "expression_list") (:children %) [%]) (:children node))]
+        (case (:type n)
+          "subscript" (let [object (of (field n "value")) index (doall (map of (filter #(= "subscript" (:field %)) (:children n))))]
+                        (calls-method env object "__delitem__" (first index)) (hashed! env (first index) object))
+          "attribute" (calls-method env (of (field n "object")) "__delattr__")
+          (of n)))
+      "raise_statement" (let [[e & more] (doall (map of (:children node)))]
+                          (when e (let [t (fresh env)] (fact env :raises t e) (fact env :in t code)))
+                          (assoc env :left? true))
+      "case_clause" (let [subject (get @(:last-values env) :subject)]
+                      (doseq [n (:children node)]
+                        (if (type? n "case_pattern") (matches! env n subject) (run! (forgetting env [node]) [n]))))
+      "match_statement" (let [subject (either env (doall (map of (filter #(= "subject" (:field %)) (:children node)))))]
+                          (vswap! (:last-values env) assoc :subject subject)
+                          (doseq [n (:children node) :when (not= "subject" (:field n))]
+                            (doseq [c (if (type? n "block") (:children n) [n])]
+                              (vswap! (:last-values env) assoc :subject subject)
+                              (inner [c]))))
+      ("expression_statement" "block" "else_clause" "finally_clause") (run! env (:children node))
+      "assert_statement" (do (inner (:children node)) (narrowed env (first (:children node)) true))
+      ("print_statement" "format_specifier" "module") (inner (:children node))
+      (do (of node) nil))))
+
+(defn- run!
+  "The facts of statements. Answers what is known after them."
+  [env nodes]
+  (reduce (fn [env node]
+            (if (:left? env)
+              ;; Nothing gets here, but functions can be read.
+              (do (when (type? node "function_definition" "class_definition" "decorated_definition") (definition! env node)) env)
+              (let [env (if (get-in env [:file :walrus?]) (forgetting env (nodes-in node "named_expression")) env)]
+                (or (statement! env node) (forgetting env [node])))))
+          env nodes))
 
 (defn facts
   "The facts of a file."
@@ -731,8 +846,9 @@
         [parts package?] (module-parts roots path)
         module (str/join "." parts)
         star? (some #(type? % "wildcard_import") (mapcat :children (nodes-in {:children children} "import_from_statement")))
-        file {:text text :module module :package (if package? parts (vec (butlast parts))) :star? (boolean star?)}
-        env {:file file :module module :facts (volatile! (transient [])) :counter (volatile! 0) :lambdas (volatile! {}) :bases (volatile! {}) :last-values (volatile! {}) :tuples (volatile! {}) :code module}
+        file {:text text :module module :package (if package? parts (vec (butlast parts))) :star? (boolean star?) :walrus? (str/includes? text ":=")
+              :shared (into #{} (mapcat #(re-seq #"\w+" (second %))) (re-seq #"(?m)^\s*(?:global|nonlocal)\s+(.*)" text))}
+        env {:file file :module module :facts (volatile! (transient [])) :counter (volatile! 0) :lambdas (volatile! {}) :bases (volatile! {}) :last-values (volatile! {}) :tuples (volatile! {}) :constants (volatile! {}) :code module}
         top {:kind :module :name module :names (bindings file children)}
         env (assoc env :scopes (list top))]
     (fact env :module module) (fact env :new module module)

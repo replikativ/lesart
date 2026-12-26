@@ -58,6 +58,7 @@
     [(gives ?t ?o) [?t :only ?x] (at ?x ?o) [?t :class-of ?k] [?k :builtin true] (not [_ :instance ?o])]
     [(gives ?t ?o) [?t :only ?x] (at ?x ?o) [?t :class-of ?k] [?k :builtin true] [?c :instance ?o] (loose ?c)]
     [(gives ?t ?o) [?t :only _] [?o :name "?"]]
+    [(gives ?t ?o) [?t :only _] [?t :class-of ?k] (names ?k ?d) [?d :instance ?o]]
     [(gives ?t ?o) [?t :except ?x] (at ?x ?o) (not-join [?t ?o] [?t :class-of ?k] (names ?k ?d) [?c :instance ?o] (is-a ?c ?d))]
     ;; Classes by what the source says, without a look at what is where.
     [(names ?p ?c) [?p :new ?c] [?c :class true]]
