@@ -80,7 +80,7 @@ packages were used to find mistakes, so the other 20 are the better hint:
 | | 20 others | 92% | 56% |
 
 *Right* is the share of the calls found that are in the benchmark, *found* the
-share of the benchmark's calls that were found. Two thirds of what lesart misses in
+share of the benchmark's calls that were found. Almost two thirds of what lesart misses in
 the 40 packages is in `more-itertools`, whose types are in `.pyi` files. CodeQL's Python library is made for
 other questions and does not count a read of a property as a call, which the
 benchmark does.
