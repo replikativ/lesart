@@ -10,7 +10,7 @@
                      :slot/of :slot/field :slot/node :store/base :store/field :store/node
                      :arg/site :arg/node :keyword/site :keyword/name :keyword/node
                      :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
- :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :only :except :class-of :implements :type-alias :field/of :field/name :field/key
+                     :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :only :except :class-of :implements :type-alias :field/of :field/name :field/key
                      :label]]
               [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
             {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))

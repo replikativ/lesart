@@ -349,9 +349,9 @@
       "zip" (container env [["[]" (container env (map-indexed (fn [i n] [(str "[" i "]") (elements env n)]) given))]])
       "next" (joined [(load! env a "[*]") (calls-method env a "__next__") b])
       "getattr" (when a (joined [(if-let [k (constant 1)]
-                                    (load! env a k)
-                                    (when-let [p (not-empty (prefix (nth (vec arguments) 1 nil)))]
-                                      (let [t (fresh env)] (fact env :load-prefix t a p) (fact env :in t (:code env)) t))) c]))
+                                   (load! env a k)
+                                   (when-let [p (not-empty (prefix (nth (vec arguments) 1 nil)))]
+                                     (let [t (fresh env)] (fact env :load-prefix t a p) (fact env :in t (:code env)) t))) c]))
       "setattr" (when-let [k (constant 1)] (when a (store! env a k c)))
       "hasattr" nil
       "type" (when-not b (load! env a "__class__"))
@@ -566,10 +566,10 @@
                                   (remove #(type? % "comment") (:children node)))
                  (when (type? node "set") :hashing))
       "dictionary" (container env (doall (mapcat (fn [n] (case (:type n)
-                                                    "pair" (let [k (field n "key")] [["[key]" (of k)] [(subscript-name env [k]) (of (field n "value"))]])
-                                                    "dictionary_splat" (let [v (of (first (:children n)))] [["[]" (load! env v "[]")]])
-                                                    nil))
-                                          (:children node))) :mapping)
+                                                           "pair" (let [k (field n "key")] [["[key]" (of k)] [(subscript-name env [k]) (of (field n "value"))]])
+                                                           "dictionary_splat" (let [v (of (first (:children n)))] [["[]" (load! env v "[]")]])
+                                                           nil))
+                                                 (:children node))) :mapping)
       ("list_comprehension" "set_comprehension" "dictionary_comprehension" "generator_expression") (comprehension env node)
       "yield" (let [v (any (:children node)) from? (re-find #"^yield\s+from\b" (text node))]
                 (assign env (str code ":yield") (if from? (elements env v) v))
