@@ -1,0 +1,21 @@
+from lesart import sink
+
+def system(command): sink("command", command)
+def popen(cmd): sink("command", cmd)
+def remove(path, *more): sink("path", "resolved path", path)
+def unlink(path, *more): sink("path", "resolved path", path)
+def rmdir(path, *more): sink("path", "resolved path", path)
+def removedirs(path, *more): sink("path", "resolved path", path)
+def listdir(path, *more): sink("path", "resolved path", path)
+def scandir(path, *more): sink("path", "resolved path", path)
+def mkdir(path, *more): sink("path", "resolved path", path)
+def makedirs(path, *more): sink("path", "resolved path", path)
+def stat(path, *more): sink("path", "resolved path", path)
+def open(path, *more): sink("path", "resolved path", path)
+def access(path, *more): sink("path", "resolved path", path)
+def chmod(path, *more): sink("path", "resolved path", path)
+def walk(path, *more): sink("path", "resolved path", path)
+def truncate(path, *more): sink("path", "resolved path", path)
+def rename(src, dst):
+    sink("path", "resolved path", src)
+    sink("path", "resolved path", dst)

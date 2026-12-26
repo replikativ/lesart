@@ -128,13 +128,19 @@
                    "augmented_assignment" (inner)
                    "for_statement" (concat (bind :in (field node "right") nil (:to (field node "right")) (field node "left")) (inner))
                    "named_expression" (concat (bind :is (field node "value") nil (:to node) (field node "name")) (inner))
-                   "as_pattern" (concat (bind :is (first (:children node)) nil (:to node) (first (typed node "as_pattern_target"))) (inner))
+                   "as_pattern" (concat (bind :is (first (:children node)) nil (:to node) (first (typed node "as_pattern_target")))
+                                        ;; `case … as name`
+                                        (when (type? (first (:children node)) "case_pattern")
+                                          (for [name (typed node "identifier")] [(text name) {:kind :variable :at (:to node)}]))
+                                        (inner))
                    "type_alias_statement" (when-let [name (->> (first (:children node)) (tree-seq :children :children) (filter #(type? % "identifier")) first)]
                                             [[(text name) {:kind :variable :at (:to node)}]])
                    ;; `case name:` and the parts of `case C(x=name)`.
-                   "case_pattern" (concat (for [name (typed node "dotted_name") :when (= 1 (count (:children name)))]
-                                            [(text name) {:kind :variable :at (:to node)}])
-                                          (inner))
+                   ("case_pattern" "keyword_pattern")
+                   (concat (for [name (typed node "dotted_name") :when (= 1 (count (:children name)))]
+                             [(text name) {:kind :variable :at (:to node)}])
+                           (inner))
+                   "splat_pattern" (for [name (typed node "identifier")] [(text name) {:kind :variable :at (:to node)}])
                    "global_statement" (map (fn [n] [(text n) {:kind :global}]) (:children node))
                    "nonlocal_statement" (map (fn [n] [(text n) {:kind :nonlocal}]) (:children node))
                    "lambda" nil

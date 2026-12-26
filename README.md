@@ -200,6 +200,8 @@ src/lesart/
   office.clj        … with cells.clj, addresses and formulas
   pdf.clj
   markdown/         the syntax of Markdown, with its places in the source
+  python/flow.clj   what moves where in Python, as facts
+  flow.clj          rules for Datahike: which code calls which
   names.clj         scopes and types, for all languages but Python
   alias.clj         names that stand for others, followed across files
   tree_sitter.clj   text becomes a syntax tree
@@ -215,6 +217,8 @@ dev/demo/           the interpreter
 - [Readers: names, forms, and keeping an index](doc/readers.md)
 - [Documents: Markdown, Office files and PDFs](doc/documents.md)
 - [Accuracy: what it finds and what it misses](doc/accuracy.md)
+- [Which code calls which, for Python](doc/flow.md) (experimental)
+- [Where text from outside gets, for Python](doc/taint.md) (experimental)
 - [Writing an interpreter](doc/interpreter.md)
 - [Measuring against compilers](dev/compare/README.md)
 
