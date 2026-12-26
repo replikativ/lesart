@@ -52,6 +52,9 @@
     (is (= #{"B.run"} (called-by "f" "from abc import ABC, abstractmethod" "class A(ABC):" "  @abstractmethod" "  def run(self): ..." "class B(A):" "  def run(self): pass"
                                  "def f(x: A): x.run()"))
         "Nothing calls an abstract method"))
+  (testing "after one of two isinstance"
+    (is (= #{"A.go" "B.go"} (called-by "f" "class A:" "  def go(self): pass" "class B:" "  def go(self): pass" "class C:" "  def go(self): pass"
+                                       "def f(x):" "  if isinstance(x, A) or isinstance(x, B): x.go()" "f(A())" "f(B())" "f(C())"))))
   (testing "after isinstance, also if nobody calls the function"
     (is (= #{"A.go"} (called-by "f" "class A:" "  def go(self): pass" "def f(x):" "  if isinstance(x, A): x.go()" "  x.go()"))))
   (testing "after isinstance"
@@ -80,7 +83,11 @@
     (testing "in loops and where something can fail"
       (is (= #{"one" "two"} (f "  x = one" "  for i in k:" "    x()" "    x = two")))
       (is (= #{"one" "two"} (f "  x = one" "  while k:" "    x = two" "  x()")))
+      (is (= #{"one" "two"} (f "  x = [one]" "  for i in k: x += [two]" "  for y in x: y()")))
       (is (= #{"one" "two"} (f "  x = one" "  try:" "    x = two" "  except E: pass" "  x()")))
+      (is (= #{"two"} (f "  x = one" "  try:" "    x = two" "  except E as e: return" "  x()")))
+      (is (= #{"two" "three"} (f "  x = one" "  try:" "    x = two" "  except E:" "    x = three" "  x()")))
+      (is (= #{"three"} (f "  x = one" "  try:" "    x = two" "  finally:" "    x = three" "  x()")))
       (is (= #{"one" "two"} (f "  x = one" "  if (x := two) and k: pass" "  x()"))))
     (testing "not for a variable that a function inside reads"
       (is (= #{"f.g"} (f "  x = one" "  def g(): x()" "  x = two" "  g()")))
@@ -90,6 +97,10 @@
     (testing "what is after `isinstance` ends with a new value"
       (is (= #{"A.go" "B.go"} (called-by "f" "class A:" "  def go(self): pass" "class B:" "  def go(self): pass" "def f(x):" "  assert isinstance(x, A)" "  x.go()" "  x = B()" "  x.go()" "f(A())")))
       (is (= #{"B.go"} (called-by "f" "class A:" "  def go(self): pass" "class B:" "  def go(self): pass" "def f(x):" "  if isinstance(x, A):" "    x = B()" "    x.go()" "f(A())"))))
+    (testing "in the cases of `match`"
+      (is (= #{"one" "two"} (f "  x = one" "  match k:" "    case 1: x = two" "    case 2: return" "  x()")))
+      (is (= #{"two" "three"} (f "  x = one" "  match k:" "    case 1: x = two" "    case _: x = three" "  x()")))
+      (is (= #{"three"} (f "  x = one" "  c = 'AB'[1]" "  match c:" "    case 'A': x = two" "    case 'B' | 'C': x = three" "    case _: x = one" "  x()"))))
     (testing "a condition that is always the same"
       (is (= #{"one"} (f "  n = 86" "  if 7 * 42 - n > 200: x = one" "  else: x = two" "  x()")))
       (is (= #{"two"} (f "  s = 'ABC'" "  x = one if s[1] == 'A' else two" "  x()"))))))

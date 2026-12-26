@@ -11,9 +11,9 @@
                      :arg/site :arg/node :keyword/site :keyword/name :keyword/node
                      :param/of :param/node :param-name/of :param-name/name :param-name/node :rest/of :rest/node
                      :receives/node :receives/class :receives/function :prefix/node :prefix/base :prefix/of :calls-keyword :callee :parameter-of :gets :sets :falls-back :stores :creates :hashed/key :hashed/in :picks :partial :joins :raises :only :except :class-of :implements :type-alias :field/of :field/name :field/key
-                     :label]]
+                     :label :derives :guards :cleans :sink/kind :sink/node :warn/of :warn/node]]
               [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])
-            {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many}})))
+            {:name {:db/unique :db.unique/identity} :calls-argument {:db/cardinality :db.cardinality/many} :says {:db/cardinality :db.cardinality/many}})))
 
 (def rules
   '[;; What is at a place: what it has by itself, and what others put there.
@@ -216,9 +216,9 @@
 (def ^:private container-methods
   "What the methods of lists, sets and dicts do."
   (concat
-   (for [[m i] {"append" 0 "add" 0 "appendleft" 0 "insert" 1 "setdefault" 1}] {:name m :of-containers true :adds i})
+   (for [[m i] {"append" 0 "add" 0 "appendleft" 0 "insert" 1 "setdefault" 1 "write" 0}] {:name m :of-containers true :adds i})
    (for [m ["extend" "update" "extendleft"]] {:name m :of-containers true :adds-all true})
-   (for [m ["pop" "get" "popleft" "setdefault"]] {:name m :of-containers true :gives true})
+   (for [m ["pop" "get" "popleft" "setdefault" "getvalue"]] {:name m :of-containers true :gives true})
    (for [m ["copy"]] {:name m :of-containers true :itself true})
    (for [m ["values" "items"]] {:name m :of-containers true})
    (for [[m i] {"sub" [0 1] "subn" [0 1] "reduce" [0] "starmap" [0] "takewhile" [0] "dropwhile" [0] "filterfalse" [0] "accumulate" [1] "groupby" [1]
@@ -234,6 +234,10 @@
                      (map (fn [op] [(str "i" op) op])) ["add" "sub" "mul" "truediv" "floordiv" "mod" "pow" "matmul" "and" "or" "xor" "lshift" "rshift"])]
      (cond-> {:name (str "__" m "__") :falls-back (str "__" n "__")} (#{"str" "format"} m) (assoc :of-text true)))))
 
+(def misuses
+  "The ways in which text from outside can do harm."
+  ["sql" "command" "code" "path" "resolved path" "html" "url" "ldap" "xpath" "deserialize" "session" "xxe"])
+
 (defn transaction
   "The facts as data for an empty database with `schema`."
   [facts]
@@ -243,6 +247,11 @@
         row (fn [& avs] (let [e (vswap! made inc)] (doseq [[a v] (partition 2 avs)] (add e a v)) e))]
     (doseq [m container-methods, [a v] (dissoc m :name)] (add (id (:name m)) a (if (#{:calls-keyword :falls-back} a) (id v) v)))
     (doseq [m container-methods] (id (:name m)))
+    (when (some #(#{:source :sink} (first %)) facts)
+      (doseq [kind misuses, :let [n (id (str "~" kind))]] (add n :taint true) (add n :unknown true))
+      (doseq [m ["startswith" "endswith" "isalnum" "isalpha" "isdigit" "isdecimal" "isnumeric" "isidentifier" "islower" "isupper" "isspace"
+                 "find" "rfind" "index" "rindex" "count" "__eq__" "__ne__" "__lt__" "__gt__" "__le__" "__ge__" "__bool__" "__len__" "__contains__" "__hash__" "__int__" "__float__"]]
+        (add (id m) :of-number true)))
     (doseq [[op a b c d] facts]
       (case op
         (:new :assign :typed :instance :binds :self :star :import :spread :spread-keywords :keywords :view :super-self :in :callee :parameter-of :gets :sets :stores :creates :picks :partial :joins :raises :only :except :class-of :implements :type-alias)
@@ -262,6 +271,14 @@
         :store (do (add (id a) :store/base (id b)) (add (id a) :store/field (id c)) (when d (add (id a) :store/node (id d))))
         :hashed (do (add (id a) :hashed/key (id b)) (add (id a) :hashed/in (id c)))
         :field (row :field/of (id a) :field/index b :field/name (id c) :field/key (id d))
+        (:derives :guards) (add (id a) op (id b))
+        (:says :offset) (add (id a) op b)
+        (:model :textual :handler) (add (id a) op true)
+        :source (doseq [kind misuses] (add (id a) :new (id (str "~" kind))))
+        :cleans (doseq [kind (if (= "*" b) misuses [b])] (add (id a) :cleans (id (str "~" kind))))
+        :sink (row :sink/kind (id (str "~" b)) :sink/node (id c))
+        :warn (row :warn/of (id a) :warn/kind b)
+        :warn-if (row :warn/node (id c) :warn/kind b :warn/value d)
         :arg (row :arg/site (id a) :arg/index b :arg/node (id c))
         :receives (row :receives/node (id a) :receives/class (id b) :receives/function (id c) :receives/kind d)
         :load-prefix (vswap! prefixes conj [(row :prefix/node (id a) :prefix/base (id b)) c])
@@ -273,7 +290,7 @@
       (doseq [name (distinct (keep (fn [[op _ b c]] (case op :slot b :store c nil)) facts)), [e start] @prefixes :when (.startsWith ^String name ^String start)]
         (add e :prefix/of (id name))))
     ;; what is stored under an unknown key can be under any that is read
-    (let [read (into #{} (keep (fn [[op _ _ c]] (when (= :load op) c))) facts)]
+    (let [read (into #{} (keep (fn [[op _ b c]] (case op :load c :picks b nil))) facts)]
       (doseq [[^String name n] @ids]
         (when (#{"?str" "?int" "?float" "?bool" "?bytes" "?bytearray" "?complex" "?list" "?tuple" "?dict" "?set" "?frozenset"} name) (add n :builtin true))
         (when (.startsWith name "[") (add n :index true) (add n :special true))
