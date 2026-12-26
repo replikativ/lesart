@@ -24,7 +24,6 @@
     [(at ?p ?v) [?s :spread ?n] (target ?s ?g) [?q :param/of ?g] [?q :param/node ?p] (at ?n ?v)]
     [(at ?p ?v) [?s :spread ?n] (target ?s ?g) [?q :rest/of ?g] [?q :rest/node ?p] (at ?n ?v)]
     [(at ?p ?v) [?s :spread-keywords ?n] (target ?s ?g) [?q :param-name/of ?g] [?q :param-name/name ?k] [?q :param-name/node ?p] (at ?n ?o) (has ?o ?k ?v)]
-    [(at ?p ?v) [?s :spread-keywords ?n] (target ?s ?g) [?g :keywords ?p] (at ?n ?o) [?f :name "[]"] (has ?o ?f ?v)]
     [(at ?p ?i) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :instance] (extends ?d ?c) [?d :instance ?i]]
     [(at ?p ?d) [?r :receives/node ?p] [?r :receives/class ?c] [?r :receives/kind :class] (extends ?d ?c)]
     ;; A function that returns what it was given returns what this call gave.
@@ -94,8 +93,6 @@
     [(given ?s ?p ?n) [?a :arg/site ?s] [?a :arg/index ?i] [?a :arg/node ?n] (target ?s ?g) [?q :rest/of ?g] [?q :rest/index ?j] [(<= ?j ?i)] [?q :rest/node ?p]]
     [(given ?s ?p ?n) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g)
      [?q :param-name/of ?g] [?q :param-name/name ?k] [?q :param-name/node ?p]]
-    [(given ?s ?p ?n) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g) [?g :keywords ?p]
-     (not-join [?g ?k] [?q :param-name/of ?g] [?q :param-name/name ?k])]
     ;; Methods of lists and dicts.
     [(gives ?s ?v) (container-call ?s ?m ?o) [?m :gives true] (not [?s :picks]) (holds ?o ?k ?v) [?k :element true]]
     [(gives ?s ?v) (container-call ?s ?m ?o) [?m :gives true] [?s :picks ?k] (has ?o ?k ?v)]
@@ -128,6 +125,10 @@
 
     ;; What an object has under a name.
     [(holds ?o ?f ?v) [?s :slot/of ?o] [?s :slot/field ?f] [?s :slot/node ?n] (at ?n ?v)]
+    ;; `**options` has the arguments for which there is no parameter.
+    [(holds ?o ?k ?v) [?a :keyword/site ?s] [?a :keyword/name ?k] [?a :keyword/node ?n] (target ?s ?g) [?g :keywords ?o] (not (has-parameter ?g ?k)) (at ?n ?v)]
+    [(holds ?o ?k ?v) [?s :spread-keywords ?n] (target ?s ?g) [?g :keywords ?o] (at ?n ?x) [?x :container true] (holds ?x ?k ?v) [?k :element true] (not (has-parameter ?g ?k))]
+    [(has-parameter ?g ?k) [?q :param-name/of ?g] [?q :param-name/name ?k]]
     ;; An `__init__` that Python writes for the fields of a class.
     [(holds ?i ?f ?v) (makes ?s ?c) [?c :instance ?i] (extends ?c ?d) [?q :field/of ?d] [?q :field/name ?f] [?q :field/index ?j]
      [?a :arg/site ?s] [?a :arg/index ?j] [?a :arg/node ?n] (at ?n ?v)]

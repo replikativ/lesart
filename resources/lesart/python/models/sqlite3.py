@@ -12,6 +12,7 @@ class Cursor:
         return self
 
 class Connection:
+    def __enter__(self): return self
     def cursor(self): return Cursor()
     def execute(self, sql, parameters=()): return self.cursor().execute(sql, parameters)
     def executemany(self, sql, parameters): return self.cursor().executemany(sql, parameters)

@@ -27,6 +27,9 @@
   (is (= #{"one"} (called-by "m" "def one(): pass" "def two(): pass" "table = {'a': one, 'b': two}" "table['a']()")))
   (is (= #{"one" "two"} (called-by "f" "def one(): pass" "def two(): pass" "table = {'a': one, 'b': two}" "def f(k): table[k]()")))
   (is (= #{"f" "f.<lambda1>" "<lambda1>"} (into #{} (map #(str/replace % #"^m\." "")) (called-by "m" "def f(): return lambda: 1" "f()()" "(lambda: 2)()"))))
+  (testing "in **options"
+    (is (= #{"g" "one"} (called-by "f" "def one(): pass" "def two(): pass" "def g(**o): return o.get('a')" "def f(): g(a=one, b=two)()")
+           (called-by "f" "def one(): pass" "def two(): pass" "def g(b=None, **o): return o['a']" "def f(): g(**{'a': one, 'b': two})()"))))
   (testing "between files"
     (is (= #{["m" "a.f"] ["a.f" "a.b.g"]}
            (calls-in {"a/__init__.py" "from .b import g as h\ndef f(): h()\n" "a/b.py" "def g(): pass\n" "m.py" "import a\na.f()\n"})))))

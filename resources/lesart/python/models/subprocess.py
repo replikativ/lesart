@@ -2,6 +2,7 @@ from lesart import sink
 
 class Popen:
     def __init__(self, args, shell=False): sink("command", args)
+    def __enter__(self): return self
 
 def run(args, shell=False): sink("command", args)
 def call(args, shell=False): sink("command", args)

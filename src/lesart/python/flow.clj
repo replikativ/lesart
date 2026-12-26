@@ -165,7 +165,7 @@
                     :any (do (when (<= 0 j) (fact env :param f j node) (fact env :param-name f (key-of name) node)) (inc (long i)))
                     :keyword (do (fact env :param-name f (key-of name) node) i)
                     :rest (do (fact env :rest f (max 0 j) (str node "[]")) i)
-                    :keywords (do (fact env :keywords f (str node "[]")) i))))
+                    :keywords (do (fact env :keywords f node) i))))
               0 params))
     (doseq [{:keys [kind] :as param} params :when (#{:any :keyword} kind)] (fact env :parameter-of (at (:name param)) name))
     (doseq [{:keys [name kind default annotation]} params]
@@ -714,7 +714,7 @@
                          nil)))
                    (when (and f (type? (field node "function") "attribute") (#{"get" "pop" "setdefault"} (text (field (field node "function") "attribute"))))
                      ;; The second one is a default, but not for a `ConfigParser`.
-                   (doseq [n (take 2 (:children arguments)) :let [k (subscript-name env [n])] :when (not= "[]" k)] (fact env :picks site k)))
+                     (doseq [n (take 2 (:children arguments)) :let [k (subscript-name env [n])] :when (not= "[]" k)] (fact env :picks site k)))
                    (let [{:keys [named] :as given} (arguments! env site arguments) object (get @(:bases env) f)]
                      (if-let [name (qualified env (field node "function"))]
                        (if (:model? env) (modelled! env site name given arguments) (library! env site name given))
