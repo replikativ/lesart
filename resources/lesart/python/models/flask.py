@@ -21,10 +21,33 @@ class Response:
     def __init__(self, response=None): pass
     def set_cookie(self, key, value="", secure=False): warn_if("insecure cookie", secure, False)
 
+class Scaffold:
+    def route(self, rule, **options): return lambda f: f
+    def get(self, rule, **options): return lambda f: f
+    def post(self, rule, **options): return lambda f: f
+    def put(self, rule, **options): return lambda f: f
+    def patch(self, rule, **options): return lambda f: f
+    def delete(self, rule, **options): return lambda f: f
+    def before_request(self, f): return f
+    def after_request(self, f): return f
+    def errorhandler(self, code): return lambda f: f
+
+class Flask(Scaffold):
+    response_class = Response
+    def run(self, host=None, port=None, debug=None): warn_if("debugger", debug, True)
+
+class Blueprint(Scaffold): pass
+
+current_app = Flask()
+
 def make_response(response=None):
     # A response, and still the text that it was made of.
     return Response() or response
 
+def url_for(endpoint, **values): return ""
+def abort(code, *args): pass
+def flash(message, category=""): pass
+def send_from_directory(directory, path): return Response()
 def redirect(location, code=302): sink("url", location)
 def render_template_string(source, **context):
     sink("code", source)

@@ -218,6 +218,7 @@ dev/demo/           the interpreter
 - [Documents: Markdown, Office files and PDFs](doc/documents.md)
 - [Accuracy: what it finds and what it misses](doc/accuracy.md)
 - [Which code calls which, for Python](doc/flow.md) (experimental)
+- [Where text from outside gets, for Python](doc/taint.md) (experimental)
 - [Writing an interpreter](doc/interpreter.md)
 - [Measuring against compilers](dev/compare/README.md)
 

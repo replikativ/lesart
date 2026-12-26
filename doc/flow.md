@@ -90,6 +90,8 @@ the 40 packages is in `more-itertools`, whose types are in `.pyi` files. CodeQL'
 other questions and does not count a read of a property as a call, which the
 benchmark does.
 
+[Where text from outside gets](taint.md) uses the same rules.
+
 A project of 5,000 lines takes about 3 seconds on one thread, a third of it for
 reading.
 

@@ -30,7 +30,8 @@
           [(ordinary ?n) [?n :load/field ?m] [?c :textual true] [?s :slot/of ?c] [?s :slot/field ?m]]
 
           [(at ?n ?o) (made-of ?n ?x) (at ?x ?o) [?o :taint true] (not [?n :cleans ?o])]
-          [(at ?n ?o) [?n :guards ?x] (at ?x ?o) [?o :taint true] (not [?n :cleans ?o])]
+          [(at ?n ?o) [?n :guards ?x] (at ?x ?o) [?o :taint true] (not [?n :cleans ?o]) (not [?n :equal _])]
+          [(at ?n ?o) [?n :guards ?x] [?n :equal ?y] (at ?x ?o) (at ?y ?o) [?o :taint true]]
           [(gives ?n ?o) [?n :guards ?x] (at ?x ?o) (not [?o :taint true])]
           [(at ?n ?o) [?n :derives ?x] (at ?x ?c) (inside ?c ?o) (not [?n :cleans ?o])]
           [(at ?n ?o) (mixes ?n ?x) (at ?x ?c) (inside ?c ?o) (not [?n :cleans ?o])]
@@ -47,7 +48,7 @@
           [(text-out ?g ?n ?o) [?g :returns ?n] [?o :taint true]]
           [(text-out ?g ?m ?o) (text-out ?g ?n ?o) [?n :assign ?m]]
           [(text-out ?g ?m ?o) (text-out ?g ?n ?o) (made-of ?n ?m) (not [?n :cleans ?o])]
-          [(text-out ?g ?m ?o) (text-out ?g ?n ?o) [?n :guards ?m] (not [?n :cleans ?o])]
+          [(text-out ?g ?m ?o) (text-out ?g ?n ?o) [?n :guards ?m] (not [?n :cleans ?o]) (not [?n :equal _])]
           [(text-out ?g ?a ?o) (text-out ?g ?s ?o) (target ?s ?h) (text-out ?h ?p ?o) (passes ?s ?p ?a)]
           [(at ?s ?o) (target ?s ?g) (text-out ?g ?p ?o) (passes ?s ?p ?a) (at ?a ?o)]
           [(gives ?s ?o) (target ?s ?g) (text-out ?g ?n ?o) (gives ?n ?o)]
@@ -61,7 +62,7 @@
           [(harms ?a ?o) (harms ?p ?o) (passes ?s ?p ?a) [?s :in ?f] [?f :model true]]
           [(finding ?f ?s ?o) (harms ?p ?o) (passes ?s ?p ?a) [?s :in ?f] (not [?f :model true]) (at ?a ?o)]
           [(finding ?f ?s ?o) (harms ?p ?o) (passes ?s ?p ?a) [?s :in ?f] (not [?f :model true]) (at ?a ?c) (inside ?c ?o)]
-          [(finding ?f ?n ?o) [?f :handler true] [?f :returns ?n] [?o :name "~html"] (at ?n ?o)]
+          [(finding ?f ?n ?o) [?f :handler true] [?f :answers ?n] [?o :name "~html"] (at ?n ?o)]
 
           [(warning ?f ?s ?k) [?w :warn/of ?g] [?w :warn/kind ?k] (target ?s ?h) [?h :label ?g] [?s :in ?f] (not [?f :model true])]
           [(warning ?f ?s ?k) [?w :warn/node ?p] [?w :warn/kind ?k] [?w :warn/value ?v] (passes ?s ?p ?a) (known ?a ?v) [?s :in ?f] (not [?f :model true])]
@@ -69,17 +70,20 @@
           [(known ?n ?v) [?n :assign ?m] (known ?m ?v)]]))
 
 (def ^:private model-files
-  ["builtins" "lxml/__init__" "flask" "html" "markupsafe" "sqlite3" "subprocess" "os/__init__" "os/path" "pathlib" "codecs" "pickle" "yaml" "lxml/etree" "elementpath" "ldap3"
-   "hashlib" "random" "shlex"])
+  ["builtins" "lxml/__init__" "lxml/etree" "flask" "html" "markupsafe" "sqlite3" "subprocess" "os/__init__" "os/path" "pathlib" "codecs" "pickle" "yaml"
+   "elementpath" "ldap3/__init__" "ldap3/utils/__init__" "ldap3/utils/conv" "hashlib" "random" "shlex" "shutil" "sqlalchemy" "flask_sqlalchemy" "werkzeug/__init__" "werkzeug/utils" "werkzeug/security" "jinja2" "marshal" "dill"
+   "requests" "urllib/__init__" "urllib/request" "psycopg2" "pymysql" "MySQLdb" "bleach"])
 
-(def ^:private models
+(def ^:private libraries
   (delay (into {} (for [name model-files :let [path (str name ".py")]]
                     [(str/replace (str/replace name "/__init__" "") "/" ".") (python/facts {:model true} path (slurp (io/resource (str "lesart/python/models/" path))))]))))
 
 (defn facts
   "The facts of a program, `[path text]` for each file, together with what is
-  known about the libraries that it uses."
-  [opts files]
-  (let [own (into [] (mapcat (fn [[path text]] (python/facts (assoc opts :text true) path text))) files)
-        there (into #{} (keep (fn [[op a]] (when (= :module op) a))) own)]
-    (into own (mapcat (fn [[name facts]] (when-not (there name) facts))) @models)))
+  known about the libraries that it uses. `:models` in the options says more, as
+  `{path text}`: Python files that tell what a library does, or a file of the
+  program, and then count instead of it."
+  [{:keys [models] :as opts} files]
+  (let [own (python/program (assoc opts :text true) files)
+        there (into #{} (map #(python/module-name opts (first %))) (concat files models))]
+    (into own (mapcat (fn [[name facts]] (when-not (there name) facts))) @libraries)))

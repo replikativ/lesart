@@ -11,7 +11,7 @@
   "`[caller callee]` for files, a map from paths to text. Names are without that
   of the module `m`."
   [files]
-  (let [facts (mapcat (fn [[path text]] (python/facts {} path text)) files)
+  (let [facts (python/program {} files)
         db (d/db-with (db/empty-db flow/schema {:schema-flexibility :read :keep-history? false}) (flow/transaction facts))
         short #(str/replace % #"^m\." "")]
     (into #{} (map (partial mapv short))
@@ -30,6 +30,9 @@
   (testing "in **options"
     (is (= #{"g" "one"} (called-by "f" "def one(): pass" "def two(): pass" "def g(**o): return o.get('a')" "def f(): g(a=one, b=two)()")
            (called-by "f" "def one(): pass" "def two(): pass" "def g(b=None, **o): return o['a']" "def f(): g(**{'a': one, 'b': two})()"))))
+  (testing "between files where a program is started from their directory"
+    (is (= #{["app.main" "app.lib.f"] ["app.web.page" "app.lib.f"]}
+           (calls-in {"app/main.py" "import lib\nlib.f()\n" "app/lib.py" "def f(): pass\n" "app/web/__init__.py" "from lib import f\ndef page(): f()\n"}))))
   (testing "between files"
     (is (= #{["m" "a.f"] ["a.f" "a.b.g"]}
            (calls-in {"a/__init__.py" "from .b import g as h\ndef f(): h()\n" "a/b.py" "def g(): pass\n" "m.py" "import a\na.f()\n"})))))
