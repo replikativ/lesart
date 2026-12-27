@@ -8,7 +8,7 @@
 (def schema
   (into {:name {:db/unique :db.unique/identity}
          :region {:db/cardinality :db.cardinality/many}}
-        (for [a [:new :assign :derives :guards :cleans :over :without :calls :may-call :in :label :returns :names :type :method/of :method/function :method-call/site :method-call/on :closes :receiver :unexpanded :taints
+        (for [a [:new :assign :derives :guards :cleans :over :self :without :calls :may-call :in :label :returns :names :type :method/of :method/function :method-call/site :method-call/on :closes :receiver :unexpanded :taints
                  :load/base :load/field :store/base :store/field :store/node :slot/of :slot/field :slot/node
                  :arg/site :arg/node :param/of :param/node :rest/of :rest/node :sink/kind :sink/node]]
           [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])))
@@ -21,7 +21,7 @@
     (edge ?a ?b)               code named `?a` calls that named `?b`"
   '[[(at ?n ?o) [?n :new ?o]]
     [(at ?n ?o) [?n :assign ?m] (at ?m ?o)]
-    [(at ?n ?v) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?o) (has ?o ?f ?v)]
+    [(at ?n ?v) (read ?n ?v)]
     [(at ?n ?o) [?n :guards ?m] (at ?m ?o) (not [?o :taint true])]
     [(at ?p ?o) (given _ ?p ?a) (at ?a ?o)]
     [(at ?s ?v) (target ?s ?g) (out ?g ?n) (gives ?n ?v)]
@@ -32,7 +32,7 @@
 
     ;; What is made here, or taken out of something.
     [(gives ?n ?o) [?n :new ?o]]
-    [(gives ?n ?v) [?n :load/base ?b] [?n :load/field ?f] (at ?b ?o) (has ?o ?f ?v)]
+    [(gives ?n ?v) (read ?n ?v)]
     [(gives ?s ?v) (target ?s ?g) (out ?g ?n) (gives ?n ?v)]
 
     ;; The places from which a function returns what is there.
@@ -51,23 +51,32 @@
     [(target ?s ?g) [?s :calls ?r] (at ?r ?o) [?o :type ?t] [?x :method/of ?t] [?x :method/name "invoke"] [?x :method/function ?g]]
     [(target ?s ?g) [?s :may-call ?n] (at ?n ?g) [?g :function true]]
 
-    ;; What a collection has under a key. `[]` is one that is not known.
+    ;; What one reads from a collection: what is under a key, or under one that
+    ;; is not known, any of its elements, each of them in turn, or the first.
+    [(read ?n ?v) [?n :load/field ?f] (not [?f :replaced true]) (read-from ?n ?p) (own ?p ?f ?v)]
+    [(read ?n ?v) [?n :load/field ?f] [?f :replaced true] [?n :load/base ?b] (at ?b ?o) (has ?o ?f ?v)]
+    [(read ?n ?v) [?n :load/kind :key] (read-from ?n ?p) [?s :slot/of ?p] [?s :slot/kind :any] [?s :slot/node ?m] (at ?m ?v)]
+    [(read ?n ?v) [?n :load/kind :any] (read-from ?n ?p) (element ?p ?v)]
+    [(read ?n ?v) [?n :load/kind :each] (read-from ?n ?p) (each ?p ?v)]
+    [(read ?n ?v) [?n :load/kind :first] (read-from ?n ?p) [?p :mapping true] (each ?p ?v)]
+    [(read ?n ?v) [?n :load/kind :first] (read-from ?n ?p) [?p :sequence true] [?s :slot/of ?p] [?s :slot/first true] [?s :slot/node ?m] (at ?m ?v)]
+    [(element ?o ?v) [?s :slot/of ?o] [?s :slot/kind ?k] [(not= ?k :entry)] [?s :slot/node ?m] (at ?m ?v)]
+    [(each ?o ?v) [?o :sequence true] (element ?o ?v)]
+    [(each ?o ?v) [?o :mapping true] [?s :slot/of ?o] [?s :slot/kind :entry] [?s :slot/node ?m] (at ?m ?v)]
     [(own ?o ?f ?v) [?s :slot/of ?o] [?s :slot/field ?f] [?s :slot/node ?n] (at ?n ?v)]
     [(own ?o ?f ?v) [?s :store/base ?b] [?s :store/field ?f] [?s :store/node ?n] (at ?b ?o) (at ?n ?v)]
-    [(has ?o ?f ?v) (own ?o ?f ?v)]
-    [(has ?o ?f ?v) [?f :key true] [?e :name "[]"] (own ?o ?e ?v)]
-    [(has ?o ?f ?v) [?f :name "[]"] (own ?o ?k ?v) [?k :element true] [?k :key true]]
-    [(has ?o ?f ?v) [?f :name "[*]"] [?o :sequence true] (own ?o ?k ?v) [?k :element true]]
-    [(has ?o ?f ?v) [?f :name "[*]"] [?o :mapping true] [?k :name "[entry]"] (own ?o ?k ?v)]
-    [(has ?o ?f ?v) [?f :name "[first]"] [?o :sequence true] [?k :name "[0]"] (has ?o ?k ?v)]
-    [(has ?o ?f ?v) [?f :name "[first]"] [?o :mapping true] [?k :name "[entry]"] (own ?o ?k ?v)]
-    ;; What `assoc` makes has all else from the map that it was given.
-    [(has ?o ?f ?v) [?o :over ?m] (at ?m ?b) (has ?b ?f ?v) (not [?f :key true])]
-    [(has ?o ?f ?v) [?o :over ?m] (at ?m ?b) (has ?b ?f ?v) [?f :key true] (not [?o :without ?f])]
+
+    ;; What `assoc` makes has all else from the map that it was given. Only for
+    ;; keys that something replaces it matters who did it.
+    [(read-from ?n ?p) [?n :load/base ?b] (at ?b ?o) (part ?o ?p)]
+    [(part ?o ?p) [?o :self ?p]]
+    [(part ?o ?p) [?o :over ?m] (at ?m ?q) (part ?q ?p)]
+    [(has ?o ?f ?v) [?f :replaced true] (own ?o ?f ?v)]
+    [(has ?o ?f ?v) [?f :replaced true] [?o :over ?m] (at ?m ?b) (has ?b ?f ?v) (not [?o :without ?f])]
 
     ;; A function in another one has its name. Running it there is no recursion.
     [(edge ?a ?b) (target ?s ?g) [?s :in ?a] [?g :label ?b] [(not= ?a ?b)]]
-    [(edge ?a ?a) (target ?s ?g) [?s :in ?a] [?g :label ?a] [?g :named true]]])
+    [(edge ?a ?b) (target ?s ?g) [?s :in ?a] [?g :label ?b] [?g :named true] [?s :in ?b]]])
 
 (def taint
   "Where text from outside gets:
@@ -82,8 +91,8 @@
     [(at ?p ?o) [?s :may-call ?f] (at ?f ?g) [?q :param/of ?g] [?q :param/node ?p] [?s :derives ?a] (carries ?a ?o)]
     [(carries ?n ?o) (at ?n ?o) [?o :taint true]]
     [(carries ?n ?o) (at ?n ?c) (inside ?c ?o)]
-    [(inside ?c ?o) [?c :container true] (own ?c _ ?o) [?o :taint true]]
-    [(inside ?c ?o) [?c :container true] (own ?c _ ?d) (inside ?d ?o)]
+    [(inside ?c ?o) [?o :taint true] (own ?c _ ?o)]
+    [(inside ?c ?o) (own ?c _ ?d) (inside ?d ?o)]
     [(inside ?c ?o) [?c :over ?m] (carries ?m ?o)]
 
     ;; What a function makes of the text it was given, this call gave.
@@ -126,19 +135,24 @@
          kind-name #(str "~" (name %))
          kinds (into (sorted-set) (concat kinds (keep (fn [[op a b]] (case op :sink (name a) :clean-of (when (not= "*" b) b) nil)) facts)))
          models (into #{} (keep (fn [[op a]] (when (= :model-of op) a))) facts)]
-     (doseq [n ["[]" "[*]" "[first]" "[entry]" "[0]"]] (id n))
-     (add (id "[]") :element true)
      (doseq [k kinds] (add (id (kind-name k)) :taint true))
      (doseq [k (or outside request-keys)] (add (id (str "['" k "']")) :outside true))
      (doseq [[op a b c d] facts]
        (case op
-         (:new :assign :derives :guards :over :without :may-call :in :type :closes :receiver :names :unexpanded) (add (id a) op (id b))
+         :without (do (add (id a) op (id b)) (add (id b) :replaced true))
+         (:new :assign :derives :guards :over :may-call :in :type :closes :receiver :names :unexpanded) (add (id a) op (id b))
          :call (add (id a) :calls (id b))
          :return (add (id a) :returns (id b))
          :function (do (add (id a) :function true) (add (id a) :label (id b)))
-         (:mapping :sequence :state) (do (add (id a) :container true) (add (id a) op true))
-         :load (do (add (id a) :load/base (id b)) (add (id a) :load/field (id c)))
-         :slot (row :slot/of (id a) :slot/field (id b) :slot/node (id c))
+         (:mapping :sequence :state) (do (add (id a) :self (id a)) (add (id a) op true))
+         :load (do (add (id a) :load/base (id b))
+                   (case c
+                     "[]" (add (id a) :load/kind :any)
+                     "[*]" (add (id a) :load/kind :each)
+                     "[first]" (add (id a) :load/kind :first)
+                     (do (add (id a) :load/field (id c)) (when (str/starts-with? c "[") (add (id a) :load/kind :key)))))
+         :slot (let [kind (case b "[]" :any "[entry]" :entry :key)]
+                 (row :slot/of (id a) :slot/field (id b) :slot/node (id c) :slot/kind kind :slot/first (or (= :any kind) (= "[0]" b))))
          :store (row :store/base (id b) :store/field (id c) :store/node (id d))
          :arg (row :arg/site (id a) :arg/index b :arg/node (id c))
          :param (row :param/of (id a) :param/index b :param/node (id c))
@@ -155,5 +169,4 @@
          :defined (do (add (id a) :path b) (when c (add (id a) :line c))
                       (when (models (first (str/split a #"/" 2))) (add (id a) :model true)))
          (:unread :model-of) nil))
-     (doseq [[^String n e] @ids :when (re-matches #"(?s)\[('.*'|\d+)\]" n)] (add e :element true) (add e :key true))
      (persistent! @out))))
