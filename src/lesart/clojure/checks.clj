@@ -214,7 +214,22 @@
             (keyword (or n (throw (ex-info (str "Not known after :find: " (pr-str found) ". It takes variables, and aggregates like (count ?code).") {:query query}))))))
         (take-while (complement keyword?) (rest query))))
 
+(defn- require-rules!
+  "Datahike takes a list that calls no rule for a pattern of data, which finds
+  nothing or anything. Mostly the name is misspelled."
+  [query rules]
+  (let [known (into #{} (map ffirst) rules)
+        check! (fn check! [clause]
+                 (when (seq? clause)
+                   (let [[head & more] (cond-> clause (str/starts-with? (str (first clause)) "$") rest)]
+                     (cond (#{'and 'or 'not} head) (run! check! more)
+                           (#{'or-join 'not-join} head) (run! check! (rest more))
+                           (not (contains? known head))
+                           (throw (ex-info (str "There is no rule " head ", but " (str/join ", " (sort known))) {:query query :rule head}))))))]
+    (run! check! (when (vector? query) (take-while (complement keyword?) (rest (drop-while #(not= :where %) query)))))))
+
 (defn- rows-of [q db {:keys [query] :as check} parameters]
+  (require-rules! query (into rules (:rules check)))
   (apply q query db (into rules (:rules check)) (arguments check parameters)))
 
 (defn- described
@@ -229,7 +244,7 @@
                     code (assoc :code (:code (place code)))
                     (:at m) (assoc :at (at (:at m)))))))
          distinct
-         (sort-by (juxt (comp str :path) (comp #(or % 0) :line) (comp str :code))))))
+         (sort-by (juxt (comp str :path) (comp #(or % 0) :line) (comp str :code) pr-str)))))
 
 (defn ask
   "The answers to a check or a question as maps, by the names of its variables.
@@ -476,6 +491,7 @@
             :when (and (some? value) (not (right? value)))]
       (wrong (str k " is " what) {:key k}))
     (doseq [[n {:keys [about query in reports passes] :as check}] own]
+      (when (contains? checks n) (wrong (str "There is a check " n " already. Take another name, and :without to leave that one out") {:check n}))
       (when-not (and (string? about) (vector? query) (= :find (first query)))
         (wrong (str "The check " n " needs :about, a text, and :query, a vector with :find") {:check n}))
       (when-not (and (string? reports) (string? passes))

@@ -246,10 +246,17 @@
 
 (deftest a-project-with-mistakes
   (doseq [text ["{:library 1}" "{:library {:a {}}}" "{:library {\"a/b\" {:danger 1}}}" "{:library {\"a/b\" {:dangers []}}}" "{:outside \"params\"}" "{:platform :jvm}"
-                "{:parameters {:forbidden-dependency 1}}" "{:without 1}" "{:checks [1]}" "{} {:checks 5}" "[]"]]
+                "{:parameters {:forbidden-dependency 1}}" "{:without 1}" "{:checks [1]}" "{} {:checks 5}" "[]"
+                "{:checks {:effect-in-swap {:about \"x\" :query [:find ?code :where [?code :name _]] :reports \"(ns a)\" :passes \"\"}}}"]]
     (is (thrown? clojure.lang.ExceptionInfo (checks/project text)) text))
   (is (= checks/checks (:checks (checks/project "; nothing yet")) (:checks (checks/project ""))))
   (is (= {:library {"a/b" {:danger [["sql" 1]] :effect [:io]}} :outside #{:q}} (:options (checks/project "{:library {\"a/b\" {:danger [[\"sql\" 1]] :effect [:io]}} :outside #{:q}}")))))
+
+(deftest a-rule-that-is-not-there
+  (let [db (checks/database api {} [["a.clj" "(ns a) (defn f [] 1) (defn g [] (f))"]])
+        ask (fn [clause] (map :code (checks/ask d/q db {:query [:find '?code :in '$ '% :where '[?f :name "a/f"] clause]} {})))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no rule reachs, but .*reaches" (ask '(or (and [?code :name "a/g"] (reachs ?code ?f)) [?code :private true]))))
+    (is (= ["a/g"] (ask '($ reaches ?code ?f)) (ask '(or-join [?code ?f] (reaches ?code ?f)))))))
 
 (deftest a-check-runs-at-once
   (is (vector? (checks/run d/q (checks/database api {} [["a.clj" "(ns a)"]]) checks/checks))))

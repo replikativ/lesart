@@ -1051,7 +1051,10 @@
   [{:keys [platform]} path text]
   (let [slices (reader/slices text) all (reader/platforms (reader/extension path) [:clj]) platform (if (some #{platform} all) platform (first all))
         read (for [{:keys [context form line error] :as slice} (reader/read-slices slices platform {:positions true})]
-               (try (let [form (unannotated form)] (assoc slice :form form :defines (defined context form)))
+               (try (let [form (unannotated form)]
+                      ;; What is too deep to go through is so here, and not where all files are looked at.
+                      (dorun (tree-seq coll? seq form))
+                      (assoc slice :form form :defines (defined context form)))
                     (catch Exception e (assoc slice :form nil :error (or error (message e))))
                     (catch StackOverflowError _ (assoc slice :form nil :error "Nested too deeply"))))]
     (with-meta (filterv (comp some? :form) read)
