@@ -1,6 +1,7 @@
 (ns lesart.clojure.checks-test
   (:require [clojure.test :refer [deftest is testing]]
             [datahike.api :as d]
+            [datahike.datom :as datom]
             [datahike.db :as db]
             [lesart.clojure.checks :as checks]
             [lesart.clojure.rules :as rules]))
@@ -35,6 +36,14 @@
         found (checks/paths d/q db (:path-from-outside checks/checks))]
     (is (= [2] (map :line found)))
     (is (= [4 5] (map :line (:then (first found)))))))
+
+(deftest a-database-can-be-loaded-at-once
+  (let [files [["a.clj" "(ns a) (def state (atom {})) (defn f [m] (println m) (swap! state (fn [s] (println s) (assoc s :a (f m)))))"]]
+        load (fn [triples] (db/init-db (map (fn [[e a v]] (datom/datom e a v)) triples) rules/schema {:schema-flexibility :read :keep-history? false}))
+        facts (fn [api] (set (map (juxt :e :a :v) (d/datoms (checks/database api {} files) :eavt))))
+        [one other] (map facts [api (assoc api :load load)])]
+    (is (= (count one) (count other)))
+    (is (= [:effect-in-swap :effect-in-swap] (map :check (checks/run d/q (checks/database (assoc api :load load) {} files) checks/checks))))))
 
 (deftest questions
   (let [db (shop "(def state (atom {}))"

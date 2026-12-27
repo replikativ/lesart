@@ -271,12 +271,25 @@
              ;; The shorter the way, the surer it is.
               (sort-by (juxt (comp count :way) order))))))))
 
+(defn- triples
+  "What is added in `transaction`, once each, and the last value of what has only one."
+  [transaction]
+  (let [one? (fn [a] (not= :db.cardinality/many (:db/cardinality (get rules/schema a))))
+        [ones manies] ((juxt filter remove) (fn [[_ _ a]] (one? a)) transaction)]
+    (concat (map (fn [[[e a] v]] [e a v]) (reduce (fn [m [_ e a v]] (assoc m [e a] v)) {} ones))
+            (distinct (map (comp vec rest) manies)))))
+
 (defn database
   "`files`, `[path text]` for each, as a database with all that the checks need.
   `api` has the functions `:q` and `:db-with`, and `:empty` is a database with
-  `lesart.clojure.rules/schema`. For the options see `lesart.clojure.flow/program`."
-  [{:keys [q db-with empty]} opts files]
-  (let [db (db-with empty (rules/transaction opts (flow/program opts files)))]
+  `lesart.clojure.rules/schema`. For the options see `lesart.clojure.flow/program`
+  and `lesart.clojure.rules/transaction`.
+
+  With `:load` in `api` large programs take less time: a function that makes a
+  database with that schema of all `[entity attribute value]`."
+  [{:keys [q db-with empty load]} opts files]
+  (let [transaction (rules/transaction opts (flow/program opts files))
+        db (if load (load (triples transaction)) (db-with empty transaction))]
     (db-with db (rules/analysis q db))))
 
 (defn run
