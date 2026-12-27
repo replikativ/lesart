@@ -142,7 +142,8 @@
   "`env` where `pattern` stands for the value at `node`."
   [env pattern node]
   (cond
-    (symbol? pattern) (assoc-in env [:locals (name pattern)] node)
+    (symbol? pattern) (do (when (and node (re-matches #"(ring-|http-)?req(uest)?" (name pattern))) (fact env :request node))
+                          (assoc-in env [:locals (name pattern)] node))
     (vector? pattern)
     (loop [env env i 0 [p & more :as all] pattern]
       (cond (empty? all) env
@@ -560,15 +561,33 @@
 ;; ---------------------------------------------------------------------------
 ;; Functions
 
+(def ^:private goes-through
+  #{"map" "mapv" "keep" "mapcat" "map-indexed" "filter" "filterv" "remove" "run!" "every?" "some" "reduce" "reduce-kv" "into" "update-vals" "update-keys" "walk" "for" "doseq"
+    "->" "->>" "some->" "some->>"})
+
+(defn- walked
+  "Which of `params` the function `self` with the body `forms` goes through, calling
+  itself for the parts: by position."
+  [self params forms]
+  (let [inside? (fn [x] (some #(= self %) (tree-seq coll? seq x)))
+        ;; The parameter, or `(seq x)`, `(vals x)`.
+        all-of? (fn [p x] (or (= p x) (and (seq? x) (= 2 (count x)) (symbol? (first x)) (= p (second x)))))
+        through (fn [x] (when (and (seq? x) (symbol? (first x)) (goes-through (name (first x))) (inside? (rest x)))
+                          (let [[a] (rest x)] (if (and (#{"for" "doseq"} (name (first x))) (vector? a)) (take-nth 2 (rest a)) [a (last x)]))))
+        colls (when (and self (inside? forms)) (mapcat through (tree-seq coll? seq forms)))]
+    (keep-indexed (fn [i p] (when (and (symbol? p) (some #(all-of? p %) colls)) i)) params)))
+
 (defn- arity!
   "The place of a function with these parameters. `this` is what the first one
   is for methods, and `around` gives the env from the first parameter."
   [env label [params & forms] & [around]]
   (let [g (fresh env) [fixed [_ more]] (split-with #(not= '& %) params)
         places (mapv (fn [p] (situated env (fresh env) p)) fixed) r (when more (fresh env))
-        env (-> env (assoc :code label :function g :left-go (or (:left-go env) (contains? (:regions env) "go")) :regions #{} :recur (cond-> places r (conj r))))]
+        walks (walked (:self env) fixed forms)
+        env (-> env (dissoc :self) (assoc :code label :function g :left-go (or (:left-go env) (contains? (:regions env) "go")) :regions #{} :recur (cond-> places r (conj r))))]
     (fact env :function g label)
     (doseq [[i p] (map-indexed vector places)] (fact env :param g i p) (marked env p))
+    (doseq [i walks] (fact env :walks g) (fact env :whole (nth places i)))
     (when more
       (let [q (fresh env)]
         (fact env :rest g (count fixed) q) (fact env :new r r) (fact env (if (map? more) :mapping :sequence) r) (fact env :slot r "[]" q)))
@@ -600,14 +619,14 @@
   functions of all others return."
   [env full {:keys [tail context path line]} n]
   (let [t (fresh env) all (arities tail) exact (filter (fn [[params]] (and (not (some #{'&} params)) (= n (count params)))) all)
-        env (-> env (assoc :context context :locals {} :code full :form nil :line line) (update :copies (fnil conj #{}) full))]
+        env (-> env (assoc :context context :locals {} :self (symbol (name (symbol full))) :code full :form nil :line line) (update :copies (fnil conj #{}) full))]
     (doseq [arity (or (seq exact) (seq (filter (fn [[params]] (some #{'&} params)) all)) all)]
       (let [g (arity! env full arity)] (fact env :named g) (fact env :new t g)))
     t))
 
 (defn- fn-value [env tail]
   (if (symbol? (first tail))
-    (let [t (fresh env) env (assoc-in env [:locals (name (first tail))] t)] (fact env :assign t (function! env (rest tail))) t)
+    (let [t (fresh env) env (assoc-in env [:locals (name (first tail))] t)] (fact env :assign t (function! (assoc env :self (first tail)) (rest tail))) t)
     (function! env tail)))
 
 (defn- methods!
@@ -686,12 +705,12 @@
   "The facts of a form that defines `target`. Answers the place of the var."
   [env head target tail]
   (let [full (str (get-in env [:context :ns]) "/" (name target)) v (var-place full)
-        env (assoc env :code full)]
+        env (assoc env :code full :self target)]
     (fact env :defined full (:path env) (or (at-line env target) (:line env)))
     (when (or (= "defn-" head) (:private (meta target))) (fact env :private full))
     (when (and (= "defn" head) (= "-main" (name target))) (fact env :entry full))
     (cond
-      (#{"def" "defonce"} head) (some->> (value (assoc env :table true) (last tail)) (fact env :assign v))
+      (#{"def" "defonce"} head) (some->> (value (-> env (dissoc :self) (assoc :table true)) (last tail)) (fact env :assign v))
       :else (let [functions (function! env tail (fn [params g]
                                                   (when-not (= "defmacro" head)
                                                     (fact env :named g)
@@ -720,7 +739,7 @@
       ("letfn" "letfn*")
       (let [specs (filter seq? a) places (repeatedly (count specs) #(fresh env))
             env (reduce (fn [env [[f] t]] (assoc-in env [:locals (name f)] t)) env (map vector specs places))]
-        (doseq [[[_ & tail] t] (map vector specs places)] (fact env :assign t (function! env tail)))
+        (doseq [[[self & tail] t] (map vector specs places)] (fact env :assign t (function! (assoc env :self self) tail)))
         (body env (rest args)))
       "->" (thread env a (rest args) false)
       "->>" (thread env a (rest args) true)

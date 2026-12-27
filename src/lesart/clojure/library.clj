@@ -20,14 +20,18 @@
 
 (def functions
   (merge
-   ;; --- databases
-   (each (in "clojure.java.jdbc" ["query" "execute!" "reducible-query" "prepare-statement"]) {:danger [[:sql 1] [:sql 1 :first]] :effect [:io :blocks]})
+   ;; --- databases. What one finds there is not the text that one looked for.
+   (each (concat (for [space ["datahike.api" "datomic.api" "datomic.client.api" "datascript.core" "datalevin.core" "xtdb.api"],
+                       n ["q" "pull" "pull-many" "entity" "datoms" "entid" "query"]] (str space "/" n))
+                 (in "next.jdbc.sql" ["get-by-id" "find-by-keys"]))
+         {:cleans :all})
+   (each (in "clojure.java.jdbc" ["query" "execute!" "reducible-query" "prepare-statement"]) {:danger [[:sql 1] [:sql 1 :first]] :effect [:io :blocks] :cleans :all})
    {"clojure.java.jdbc/db-do-commands" {:danger [[:sql :all] [:sql :all :each]] :effect [:io :blocks]}
     "clojure.java.jdbc/quoted" {:cleans :sql}}
    (each (in "clojure.java.jdbc" ["insert!" "insert-multi!" "update!" "delete!"]) {:effect [:io :blocks]})
-   (each (in "next.jdbc" ["execute!" "execute-one!" "plan" "prepare" "execute-batch!"]) {:danger [[:sql 1] [:sql 1 :first]] :effect [:io :blocks]})
-   (each (in "next.jdbc.sql" ["query"]) {:danger [[:sql 1] [:sql 1 :first]] :effect [:io :blocks]})
-   (each (in "next.jdbc.sql" ["insert!" "insert-multi!" "update!" "delete!" "get-by-id" "find-by-keys"]) {:effect [:io :blocks]})
+   (each (in "next.jdbc" ["execute!" "execute-one!" "plan" "prepare" "execute-batch!"]) {:danger [[:sql 1] [:sql 1 :first]] :effect [:io :blocks] :cleans :all})
+   (each (in "next.jdbc.sql" ["query"]) {:danger [[:sql 1] [:sql 1 :first]] :effect [:io :blocks] :cleans :all})
+   (each (in "next.jdbc.sql" ["insert!" "insert-multi!" "update!" "delete!"]) {:effect [:io :blocks]})
    (each ["honey.sql/format" "honeysql.core/format"] {:cleans :sql})
    (each [".prepareStatement" ".executeQuery" ".executeUpdate" ".executeLargeUpdate" ".addBatch" ".nativeQuery" ".prepareCall"] {:danger [[:sql 1]] :effect [:io :blocks]})
    ;; --- other programs
@@ -66,7 +70,7 @@
    ;; --- what is done besides
    (each (in "clojure.core" ["println" "print" "prn" "pr" "printf" "pprint" "newline"]) {:effect [:output]})
    {"clojure.pprint/pprint" {:effect [:output]}}
-   (each (in "clojure.core" ["swap!" "reset!" "vswap!" "vreset!" "swap-vals!" "reset-vals!" "deliver" "alter-var-root"]) {:effect [:state]})
+   (each (in "clojure.core" ["swap!" "reset!" "swap-vals!" "reset-vals!" "deliver" "alter-var-root"]) {:effect [:state]})
    (each (in "clojure.core.async" ["put!" "offer!" "close!"]) {:effect [:state]})
    (each (concat (in "clojure.core.async" ["<!!" ">!!" "alts!!" "alt!!"]) ["Thread/sleep" "java.lang.Thread/sleep" ".join" ".await" ".acquire"]) {:effect [:blocks]})
    (each (concat (in "clojure.core.async" ["<!" ">!" "alts!"]) (in "cljs.core.async" ["<!" ">!" "alts!"])) {:parks true})

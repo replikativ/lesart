@@ -88,3 +88,19 @@
                             "{:without [:nothing]}" #"no checks :nothing"}]
       (is (thrown-with-msg? Exception message (checks/project text)) text)))
   (is (= (count checks/checks) (count (:checks (checks/project ""))))))
+
+(deftest what-is-from-outside
+  (let [found (fn [& forms] (map (juxt :check :code) (checks/run d/q (apply shop forms) checks/checks)))]
+    (testing "a key that other maps have as well counts for a request only"
+      (is (= [] (found "(defn f [letter] (slurp (:uri letter)))")))
+      (is (= [[:path-from-outside "shop/f"]] (found "(defn f [request] (slurp (:uri request)))")))
+      (is (= [[:path-from-outside "shop/f"]] (found "(defn f [{:keys [uri request-method]}] (slurp uri))"))))
+    (testing "the body is a stream, but what one reads from it is text"
+      (is (= [] (found "(defn f [request] (slurp (:body request)))")))
+      (is (= [[:path-from-outside "shop/f"]] (found "(defn f [request] (slurp (slurp (:body request))))"))))
+    (testing "what is found in a database is not what one looked for"
+      (is (= [] (found "(defn f [db {:keys [params]}] (slurp (:path (jdbc/execute-one! db [\"select path from t where id = ?\" (:id params)]))))"))))
+    (testing "a function that copies any data gives each caller what it was given"
+      (let [copy "(defn copy [x] (cond (map? x) (into {} (map (fn [[k v]] [k (copy v)])) x) (coll? x) (mapv copy x) :else x))"]
+        (is (= [[:path-from-outside "shop/g"]]
+               (found copy "(defn f [] (slurp (:a (copy {:a \"b\"}))))" "(defn g [{:keys [params]}] (slurp (:a (copy params))))")))))))

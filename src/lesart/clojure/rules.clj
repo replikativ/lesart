@@ -32,7 +32,8 @@
     [(at ?n ?v) (read ?n ?v)]
     [(at ?n ?o) [?n :guards ?m] (at ?m ?o) (not [?o :taint true])]
     [(at ?p ?o) (given _ ?p ?a) (at ?a ?o)]
-    [(at ?s ?v) (target ?s ?g) (out ?g ?n) (gives ?n ?v)]
+    [(at ?s ?v) (target ?s ?g) (not [?g :walks true]) (out ?g ?n) (gives ?n ?v)]
+    [(at ?s ?v) (target ?s ?g) [?g :walks true] (out ?g ?n) (made ?n ?v)]
     ;; A function that returns what it was given returns what this call gave.
     [(at ?s ?v) (target ?s ?g) (out ?g ?p) (given ?s ?p ?a) (at ?a ?v)]
     ;; It can also return a parameter of a function around it.
@@ -41,7 +42,15 @@
     ;; What is made here, or taken out of something.
     [(gives ?n ?o) [?n :new ?o] (matters ?o)]
     [(gives ?n ?v) (read ?n ?v)]
-    [(gives ?s ?v) (target ?s ?g) (out ?g ?n) (gives ?n ?v)]
+    [(gives ?s ?v) (target ?s ?g) (not [?g :walks true]) (out ?g ?n) (gives ?n ?v)]
+    [(gives ?s ?v) (target ?s ?g) [?g :walks true] (out ?g ?n) (made ?n ?v)]
+
+    ;; A function that calls itself for the parts of what it is given, to copy or
+    ;; to change any data. What it gives is taken for what it was given. Otherwise
+    ;; it would give the data of all to each that calls it.
+    [(out ?g ?p) [?p :whole true] [?q :param/node ?p] [?q :param/of ?g]]
+    [(made ?n ?v) [?n :new ?v] [?v :function true]]
+    [(made ?s ?v) [?s :calls _] (target ?s ?g) (not [?g :walks true]) (out ?g ?n) (gives ?n ?v)]
 
     ;; The places from which a function returns what is there.
     [(out ?g ?n) [?g :returns ?n]]
@@ -99,8 +108,8 @@
   "Where text from outside gets:
 
     (finding ?code ?site ?kind)   it gets to a call where it can do harm"
-  '[[(at ?n ?o) [?n :load/field ?f] [?f :outside true] [?o :taint true]]
-    [(gives ?n ?o) [?n :load/field ?f] [?f :outside true] [?o :taint true]]
+  '[[(at ?n ?o) [?n :outside true] [?o :taint true]]
+    [(gives ?n ?o) [?n :outside true] [?o :taint true]]
     [(at ?n ?o) [?n :derives ?x] (carries ?x ?o) (not [?n :cleans ?o])]
     [(at ?n ?o) [?n :guards ?x] (at ?x ?o) [?o :taint true] (not [?n :cleans ?o])]
     ;; Anything taken out of text from outside is from there as well.
@@ -129,7 +138,8 @@
     [(harms ?m ?o) (harms ?n ?o) [?n :derives ?m] (not [?n :cleans ?o])]
     [(harms ?a ?o) (harms ?p ?o) (given ?s ?p ?a) [?s :in ?f] [?f :model true]]
     [(finding ?f ?s ?o) (harms ?p ?o) (given ?s ?p ?a) [?s :in ?f] (not [?f :model true]) (carries ?a ?o)]
-    [(finding ?f ?s ?o) [?k :danger/node ?a] (at ?a ?o) [?k :danger/kind ?o] [?k :danger/site ?s] [?s :in ?f] (not [?f :model true])]])
+    [(finding ?f ?s ?o) [?k :danger/node ?a] (not [?a :stream true]) (at ?a ?o) [?k :danger/kind ?o] [?k :danger/site ?s] [?s :in ?f] (not [?f :model true])]
+    [(finding ?f ?s ?o) [?k :danger/node ?a] [?a :stream true] (at ?a ?o) (not [?o :name "~path"]) [?k :danger/kind ?o] [?k :danger/site ?s] [?s :in ?f] (not [?f :model true])]])
 
 (def rules (into flow taint))
 
@@ -139,7 +149,24 @@
 
 (def ^:private request-keys
   "Where a Ring request has what somebody sent."
-  [:params :query-params :form-params :path-params :route-params :body-params :multipart-params :query-string :uri :headers :cookies :body])
+  ["params" "query-params" "form-params" "path-params" "route-params" "body-params" "multipart-params" "query-string"])
+
+(def ^:private common-keys
+  "The same, but other maps have these as well, like what one sends. They count for
+  what is called a request, or has one of the others or the `telling-keys`."
+  ["uri" "headers" "cookies" "body"])
+
+(def ^:private telling-keys ["request-method" "server-name" "remote-addr" "path-info"])
+
+(defn- from-outside
+  "The places in `facts` that read what somebody sent. `outside` has the keys of maps
+  that hold it, if it is not those of a Ring request."
+  [outside facts]
+  (let [stored (fn [ks] (into #{} (map #(str "['" % "']")) ks))
+        sure (stored (or outside (map #(str ":" %) request-keys))) common (stored (when-not outside (map #(str ":" %) common-keys)))
+        telling (into sure (stored (map #(str ":" %) telling-keys)))
+        requests (into #{} (keep (fn [[op a b c]] (case op :request a :load (when (telling c) b) nil))) facts)]
+    (into #{} (keep (fn [[op a b c]] (when (and (= :load op) (or (sure c) (and (common c) (requests b)))) a))) facts)))
 
 (def ^:private results
   "All that `analysis` asks for, in one go."
@@ -151,7 +178,8 @@
 
     ;; Where the value of a place was before, across calls and collections.
     [(from ?p ?a) (given _ ?p ?a)]
-    [(from ?s ?n) (target ?s ?g) [?g :returns ?n]]
+    [(from ?s ?n) (target ?s ?g) (not [?g :walks true]) [?g :returns ?n]]
+    [(from ?s ?a) (target ?s ?g) [?g :walks true] [?p :whole true] (given ?s ?p ?a)]
     [(from ?n ?a) [?n :load/field ?f] (read-from ?n ?p) [?x :slot/of ?p] [?x :slot/field ?f] [?x :slot/node ?a]]
     [(from ?n ?a) [?n :load/kind _] (read-from ?n ?p) [?x :slot/of ?p] [?x :slot/element true] [?x :slot/node ?a]]
     [(from ?n ?a) [?n :load/kind :each] (read-from ?n ?p) [?x :slot/of ?p] [?x :slot/kind :entry] [?x :slot/node ?a]]
@@ -197,20 +225,23 @@
          models (into #{} (keep (fn [[op a]] (when (= :model-of op) a))) facts)]
      (doseq [k kinds] (add (id (kind-name k)) :taint true) (add (id (kind-name k)) :matters true))
      (add (id "val") :kept true)
-     (doseq [k (or outside request-keys)] (add (id (str "['" k "']")) :outside true))
+     (doseq [place (from-outside outside facts)] (add (id place) :outside true))
+     ;; Ring gives the body as a stream. To read that is not to open a file by a name.
+     (doseq [[op a _ c] facts :when (and (= :load op) (= "[':body']" c))] (add (id a) :stream true))
      (doseq [[op a b c d] facts]
        (case op
+         :writes (do (add (id a) op (id b)) (add (id b) :written true))
          :without (do (add (id a) op (id b)) (add (id b) :replaced true))
          :type (do (add (id a) :type (id b)) (when (methods b) (add (id a) :matters true)))
-         (:new :assign :derives :guards :over :may-call :in :within :writes :lazy :uses :closes :receiver :names :unexpanded) (add (id a) op (id b))
+         (:new :assign :derives :guards :over :may-call :in :within :lazy :uses :closes :receiver :names :unexpanded) (add (id a) op (id b))
          :call (add (id a) :calls (id b))
          :return (add (id a) :returns (id b))
          :function (do (add (id a) :function true) (add (id a) :matters true) (add (id a) :label (id b)))
          (:mapping :sequence :state) (do (add (id a) :container true) (add (id a) op true)
-                                           (when-not (or (= :state op) (typed a)) (add (id a) :merged true))
-                                           (when (= :state op)
-                                             (let [c (id (str a "~"))] (add (id a) :content c) (add c :container true) (add c :merged true)))
-                                           (when (= :state op) (add (id a) :matters true)))
+                                         (when-not (or (= :state op) (typed a)) (add (id a) :merged true))
+                                         (when (= :state op)
+                                           (let [c (id (str a "~"))] (add (id a) :content c) (add c :container true) (add c :merged true)))
+                                         (when (= :state op) (add (id a) :matters true)))
          :load (do (add (id a) :load/base (id b))
                    (case c
                      "[]" (add (id a) :load/kind :any)
@@ -229,7 +260,7 @@
          :source (doseq [k kinds] (add (id a) :new (id (kind-name k))))
          :danger (row :danger/kind (id (kind-name a)) :danger/site (id b) :danger/node (id c))
          :leaves (row :leaves/site (id a) :leaves/resource (id b) :leaves/node (id c))
-         (:realized :private :entry) (add (id a) op true)
+         (:realized :private :entry :walks :whole) (add (id a) op true)
          :sink (row :sink/kind (id (kind-name a)) :sink/node (id b))
          :region (add (id a) :region b)
          :line (add (id a) :line b)
@@ -237,5 +268,5 @@
          :effect (add (id a) :effect (name b))
          :defined (do (add (id a) :path b) (when c (add (id a) :line c))
                       (when (models (first (str/split a #"/" 2))) (add (id a) :model true)))
-         (:unread :model-of :table) nil))
+         (:unread :model-of :table :request) nil))
      (persistent! @out))))

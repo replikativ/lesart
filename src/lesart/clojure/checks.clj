@@ -88,8 +88,8 @@
                  "(ns a (:require [hiccup2.core :as h])) (defn hello [{:keys [params]}] (str (h/html [:b (:name params)])))")
    :objects-from-outside
    (from-outside "deserialize" "Data from a request is turned into objects of any class, which can run code."
-                 "(ns a (:require [taoensso.nippy :as nippy])) (defn load-it [{:keys [body]}] (nippy/thaw body))"
-                 "(ns a (:require [clojure.edn :as edn])) (defn load-it [{:keys [body]}] (edn/read-string (slurp body)))")
+                 "(ns a (:require [taoensso.nippy :as nippy])) (defn load-it [request] (nippy/thaw (:body request)))"
+                 "(ns a (:require [clojure.edn :as edn])) (defn load-it [request] (edn/read-string (slurp (:body request))))")
 
    :effect-in-swap
    {:about "A function given to `swap!`, `alter` or `commute` does something besides giving the new value. It can run more than once, if another thread was faster."
@@ -138,8 +138,10 @@
    :misspelled-key
    {:about "A key is read that nothing in the program writes, but for one letter it is one that something writes."
     :query '[:find ?code ?site ?key ?written :in $ % :where
-             [?site :load/field ?f] (not [_ :writes ?f]) (not [?f :outside true]) [?f :name ?key] [(clojure.string/starts-with? ?key "[':")] [?site :in ?code]
-             [_ :writes ?w] [?w :name ?written] [(clojure.string/starts-with? ?written "[':")] [(lesart.clojure.checks/nearly? ?key ?written)]]
+             [?site :load/field ?f] (not [?f :written true]) (not [?site :outside true]) [?f :name ?key] [(clojure.string/starts-with? ?key "[':")] [?site :in ?code]
+             [?w :written true] [?w :name ?written] [(clojure.string/starts-with? ?written "[':")]
+             ;; The same first letter, so that not all keys are compared with all.
+             [(subs ?key 0 4) ?start] [(subs ?written 0 4) ?start] [(lesart.clojure.checks/nearly? ?key ?written)]]
     :reports "(ns a) (defn make [] {:address 1}) (defn f [] (:adress (make)))"
     :passes "(ns a) (defn make [] {:address 1}) (defn f [] (:address (make)))"}})
 
@@ -174,6 +176,9 @@
          (let [i (long (loop [i 0] (if (and (< i (min n m)) (= (.charAt a i) (.charAt b i))) (recur (inc i)) i)))
                rest-of (fn [^String s ^long k] (if (<= k (count s)) (subs s k) ::none))]
            (and (< i (dec (min n m)))
+                ;; `:mime-type` and `:mime_type` are for two languages.
+                (< 3 i) (Character/isLetter (.charAt a i)) (Character/isLetter (.charAt b i))
+                (not= (str/lower-case a) (str/lower-case b))
                 (or (= (rest-of a (inc i)) (rest-of b (inc i)))
                     (= (rest-of a i) (rest-of b (inc i)))
                     (= (rest-of a (inc i)) (rest-of b i))
@@ -183,6 +188,19 @@
 (defn- arguments [{:keys [in] :as check} parameters]
   (mapv (fn [k] (if (contains? parameters k) (k parameters) (throw (ex-info (str "The check needs " k) {:parameter k :about (:about check)})))) in))
 
+(defn- places
+  "Of each of the `entities` of code or places in it, the :code, :path and :line."
+  [q db entities]
+  (let [about (fn [a es] (into {} (q '[:find ?e ?v :in $ ?a [?e ...] :where [?e ?a ?v]] db a (vec es))))
+        code (into {} (q '[:find ?e ?c :in $ [?e ...] :where [?e :in ?c]] db (vec entities)))
+        all (into (set entities) (vals code))
+        named (about :name all) line (about :line all) path (about :path all)]
+    (into {} (for [e entities :let [c (code e e) n (str (named e))]]
+               [e {:code (named c)
+                   ;; What is at the top of a file is in no definition.
+                   :path (or (path c) (second (re-matches #"(.*)#\d+" n)))
+                   :line (line e)}]))))
+
 (defn ask
   "The answers to a check or a question as maps, by the names of its variables.
   A place has its code, path and line. `q` is the function for queries, `db` has
@@ -190,17 +208,13 @@
   [q db {:keys [query] :as check} parameters]
   (let [names (map #(keyword (subs (str %) 1)) (take-while symbol? (rest query)))
         rows (apply q query db (into rules (:rules check)) (arguments check parameters))
-        places (into #{} (mapcat (fn [row] (keep (fn [[k v]] (when (#{:code :site :at} k) v)) (map vector names row)))) rows)
-        about (fn [a] (into {} (q '[:find ?e ?v :in $ ?a [?e ...] :where [?e ?a ?v]] db a places)))
-        named (about :name) line (about :line) paths (about :path)
-        in (into {} (q '[:find ?s ?p :in $ [?s ...] :where [?s :in ?c] [?c :path ?p]] db places))
-        file (fn [e] (or (paths e) (in e) (when-let [[_ p] (re-matches #"(.*)#\d+" (str (named e)))] p)))
-        at (fn [e] (when (line e) {:path (file e) :line (line e)}))]
+        place (places q db (into #{} (mapcat (fn [row] (keep (fn [[k v]] (when (#{:code :site :at} k) v)) (map vector names row)))) rows))
+        at (fn [e] (select-keys (place e) [:path :line]))]
     (->> rows
          (map (fn [row]
-                (let [m (zipmap names row) {:keys [code site]} m]
-                  (cond-> (merge (dissoc m :code :site :at) (or (some-> site at) (some-> code at)))
-                    code (assoc :code (named code))
+                (let [{:keys [code site] :as m} (zipmap names row)]
+                  (cond-> (merge (dissoc m :code :site :at) (some-> (or site code) at))
+                    code (assoc :code (:code (place code)))
                     (:at m) (assoc :at (at (:at m)))))))
          distinct
          (sort-by (juxt (comp str :path) (comp #(or % 0) :line) (comp str :code))))))
@@ -217,39 +231,45 @@
                                     [before []] (for [a now b (after a)] [a b]))]
           (recur before (seq more)))))))
 
+(defn- steps-of
+  "All steps, pairs of places, that a value can take."
+  [q db]
+  (q '[:find ?a ?b :in $ % :where (step ?a ?b)] db rules))
+
 (defn paths
   "How the values from outside get to where a check from `lesart.clojure.checks/checks`
   with a :kind found them: maps with the :code, :path and :line of the place, and
   :from and :way, the places it came through, the first one where it was taken from
   outside. Often one place leads to many others. Then only the first one that can do
   harm is given, as what helps there helps the others, which are in :then."
-  [q db {:keys [kind]}]
-  (let [ends (q '[:find ?site ?a ?k :in $ ?name :where [?k :name ?name] [?f :finding/kind ?k] [?f :finding/site ?site]
-                  (or-join [?site ?a ?k]
-                           (and [?x :danger/site ?site] [?x :danger/node ?a] [?a :holds ?k])
-                           (and [?x :arg/site ?site] [?x :arg/node ?a] [?a :holds ?k]))]
-                db (str "~" kind))]
-    (when (seq ends)
-      (let [source (into {} (q '[:find ?t ?n :where [?f :outside true] [?t :load/field ?f] [?f :name ?n]] db))
-            steps (q '[:find ?a ?b :in $ % ?k :where [?a :holds ?k] (step ?a ?b) [?b :holds ?k]] db rules (peek (first ends)))
-            before (came-from steps (keys source))
-            way-to (fn [end] (when (contains? before end) (vec (reverse (take-while some? (iterate before end))))))
-            ways (into {} (for [[site ends] (group-by first ends) :let [ws (keep (comp way-to second) ends)] :when (seq ws)] [site (apply min-key count ws)]))
-            does-harm (into {} (map (fn [[site a]] [a site])) ends)
-            first-of (fn [site] (or (some (fn [a] (let [s (does-harm a)] (when (and s (not= s site) (ways s)) s))) (butlast (ways site))) site))
-            places (into (set (keys ways)) (mapcat val) ways)
-            about (into {} (map (fn [[e path line code]] [e {:path path :line line :code code}]))
-                        (q '[:find ?e ?path ?line ?name :in $ [?e ...] :where [?e :line ?line] [?e :in ?c] [?c :name ?name] [?c :path ?path]] db places))
-            order (juxt :path :line)
-            key-name (fn [n] (when n (subs n 2 (- (count n) 2))))]
-        (->> (group-by (comp about first-of) (keys ways))
-             (map (fn [[place sites]]
-                    (let [w (apply min-key count (map (comp ways first-of) sites))]
-                      (assoc place
-                             :from (assoc (about (first w)) :key (key-name (source (first w))))
-                             :way (vec (dedupe (concat (keep about w) [place])))
-                             :then (vec (sort-by order (disj (set (keep about sites)) place)))))))
-             (sort-by order))))))
+  ([q db check] (paths q db check (delay (steps-of q db))))
+  ([q db {:keys [kind]} steps]
+   (let [ends (q '[:find ?site ?a ?k :in $ ?name :where [?k :name ?name] [?f :finding/kind ?k] [?f :finding/site ?site]
+                   (or-join [?site ?a ?k]
+                            (and [?x :danger/site ?site] [?x :danger/node ?a] [?a :holds ?k])
+                            (and [?x :arg/site ?site] [?x :arg/node ?a] [?a :holds ?k]))]
+                 db (str "~" kind))]
+     (when (seq ends)
+       (let [source (into {} (q '[:find ?t ?n :where [?t :outside true] [?t :load/field ?f] [?f :name ?n]] db))
+             holds (into #{} (map first) (q '[:find ?a :in $ ?k :where [?a :holds ?k]] db (peek (first ends))))
+             before (came-from (filter (fn [[a b]] (and (holds a) (holds b))) @steps) (keys source))
+             way-to (fn [end] (when (contains? before end) (vec (reverse (take-while some? (iterate before end))))))
+             ways (into {} (for [[site ends] (group-by first ends) :let [ws (keep (comp way-to second) ends)] :when (seq ws)] [site (apply min-key count ws)]))
+             does-harm (into {} (map (fn [[site a]] [a site])) ends)
+             first-of (fn [site] (or (some (fn [a] (let [s (does-harm a)] (when (and s (not= s site) (ways s)) s))) (butlast (ways site))) site))
+             place (places q db (into (set (keys ways)) (mapcat val) ways))
+             about (fn [e] (let [p (place e)] (when (:line p) p)))
+             order (juxt :path :line)
+             key-name (fn [n] (when n (subs n 2 (- (count n) 2))))]
+         (->> (group-by (comp about first-of) (keys ways))
+              (map (fn [[place sites]]
+                     (let [w (apply min-key count (map (comp ways first-of) sites))]
+                       (assoc place
+                              :from (assoc (about (first w)) :key (key-name (source (first w))))
+                              :way (vec (dedupe (concat (keep about w) [place])))
+                              :then (vec (sort-by order (disj (set (keep about sites)) place)))))))
+             ;; The shorter the way, the surer it is.
+              (sort-by (juxt (comp count :way) order))))))))
 
 (defn database
   "`files`, `[path text]` for each, as a database with all that the checks need.
@@ -264,10 +284,11 @@
   those that follow values from outside with the way, see `paths`. `parameters`
   has those of a check by its name. A check with parameters that are not there is left out."
   [q db checks & [parameters]]
-  (for [[n {:keys [in] :as check}] (sort-by key checks)
+  (for [steps [(delay (steps-of q db))]
+        [n {:keys [in] :as check}] (sort-by key checks)
         :let [given (get parameters n)]
         :when (every? #(contains? given %) in)
-        finding (if (:kind check) (paths q db check) (ask q db check given))]
+        finding (if (:kind check) (paths q db check steps) (ask q db check given))]
     (assoc finding :check n)))
 
 (defn added
