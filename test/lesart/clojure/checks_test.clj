@@ -7,5 +7,84 @@
 
 (def api {:q d/q :db-with d/db-with :empty (db/empty-db rules/schema {:schema-flexibility :read :keep-history? false})})
 
+(defn- shop [& forms] (checks/database api {} [["shop.clj" (apply str "(ns shop (:require [next.jdbc :as jdbc]))\n" (interpose "\n" forms))]]))
+
 (deftest the-checks-do-what-their-examples-say
+  (doseq [[n check] checks/checks]
+    (is (and (:about check) (:reports check) (:passes check)) n))
   (is (= [] (checks/failures api checks/checks))))
+
+(deftest a-check-of-a-kind-gives-the-way
+  (let [db (shop "(defn find-by [db column value]"
+                 "  (jdbc/execute! db [(str \"select * from item where \" column \" = ?\") value]))"
+                 "(defn sorted [db column] (find-by db column 1))"
+                 "(defn page [{:keys [params db]}]"
+                 "  (sorted db (:column params)))")
+        [finding :as all] (checks/run d/q db checks/checks)]
+    (is (= 1 (count all)))
+    (is (= {:check :sql-from-outside :code "shop/find-by" :path "shop.clj" :line 3 :then []} (dissoc finding :way :from)))
+    (is (= {:key ":params" :code "shop/page" :path "shop.clj" :line 5} (:from finding)))
+    (is (= ["shop/page" "shop/sorted" "shop/find-by"] (dedupe (map :code (:way finding)))))))
+
+(deftest one-place-leads-to-others
+  (let [db (checks/database api {} [["files.clj" "(ns files (:require [clojure.java.io :as io]))
+(defn open [name] (io/file \"data\" name))
+(defn page [{:keys [params]}] (let [f (open (:name params))]
+  (spit f \"x\")
+  (slurp f)))"]])
+        found (checks/paths d/q db (:path-from-outside checks/checks))]
+    (is (= [2] (map :line found)))
+    (is (= [4 5] (map :line (:then (first found)))))))
+
+(deftest questions
+  (let [db (shop "(def state (atom {}))"
+                 "(defn price [item] (:item/price item))"
+                 "(defn total [items] (reduce + (map price items)))"
+                 "(defn show [items] (println (total items)))"
+                 "(defn item [] {:item/price 3 :item/name \"tea\"})"
+                 "(defn named [] (let [i (item)] (println (str \"<\" (:item/name i) \">\")) i))"
+                 "(defn -main [] (show [(item)]))")
+        ask (fn [question parameters] (checks/ask d/q db (question checks/questions) parameters))
+        codes (fn [question parameters] (set (map :code (ask question parameters))))]
+    (is (= #{"shop/total"} (codes :callers {:name "shop/price"})))
+    (is (= #{"shop/price"} (codes :callees {:name "shop/total"})))
+    (is (= #{"shop/total" "shop/show" "shop/-main"} (codes :affected {:name "shop/price"})))
+    (is (= #{"shop/price"} (codes :key-reads {:key ":item/price"})))
+    (is (= #{"shop/item"} (codes :key-writes {:key ":item/price"})))
+    (is (= #{["shop/named" "clojure.core/println"] ["shop/show" "clojure.core/println"]} (set (map (juxt :code :library) (ask :ends-up {:name "shop/item"})))))
+    (is (contains? (codes :comes-from {:name "shop/show"}) "shop/item"))
+    (is (= #{["output" "shop/show" 5]} (set (map (juxt :effect :code (comp :line :at)) (ask :does {:name "shop/-main"})))))
+    (is (thrown-with-msg? Exception #"needs :name" (ask :callers {})))))
+
+(deftest only-what-a-change-adds
+  (let [found (fn [& forms] (checks/run d/q (apply shop forms) checks/checks))
+        bad "(defn f [db {:keys [params]}] (jdbc/execute! db [(:q params)]))"
+        before (found bad)]
+    (is (= [] (checks/added before (found "" "" bad))) "moved")
+    (is (= ["shop/g"] (map :code (checks/added before (found bad "(defn g [db {:keys [params]}] (jdbc/execute! db [(:q params)]))")))))
+    (is (= [] (checks/added before (found "(defn f [db] db)"))))))
+
+(deftest checks-of-a-project
+  (let [text "{:library {\"shop/sql\" {:danger [[\"sql\" 0]]} \"legacy.db/run\" {:danger [[\"sql\" 1]]}}
+               :without [:misspelled-key]
+               :parameters {:never-reached {:namespaces \"shop\"}}
+               :checks {:clock {:about \"Take the time as an argument, so that tests can set it.\"
+                                :query [:find ?code ?site :in $ %
+                                        :where [?l :name \"System/currentTimeMillis\"] [?site :names ?l] [?site :in ?code]]
+                                :reports \"(ns a) (defn f [] (System/currentTimeMillis))\"
+                                :passes \"(ns a) (defn f [now] now)\"}}}"
+        {:keys [own checks parameters options]} (checks/project text)
+        db (checks/database api options [["shop.clj" "(ns shop (:require [legacy.db :as db]))
+(defn f [{:keys [params]}] (db/run :main (:q params)))
+(defn g [] (System/currentTimeMillis))"]])]
+    (is (= [] (checks/failures api own options)))
+    (is (= #{[:sql-from-outside "shop/f"] [:clock "shop/g"] [:never-reached "shop/f"] [:never-reached "shop/g"]}
+           (set (map (juxt :check :code) (checks/run d/q db checks parameters)))))
+    (is (not (contains? checks :misspelled-key))))
+  (testing "mistakes are named"
+    (doseq [[text message] {"{:check {}}" #"Not known: :check"
+                            "{:checks {:a {:query [:find ?x]}}}" #"needs :about"
+                            "{:checks {:a {:about \"x\" :query [:find ?x]}}}" #"needs examples"
+                            "{:without [:nothing]}" #"no checks :nothing"}]
+      (is (thrown-with-msg? Exception message (checks/project text)) text)))
+  (is (= (count checks/checks) (count (:checks (checks/project ""))))))

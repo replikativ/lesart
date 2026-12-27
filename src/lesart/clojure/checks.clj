@@ -10,7 +10,8 @@
     :passes    code that it must not report
 
   A question is the same without :reports, and has parameters."
-  (:require [clojure.string :as str]
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [lesart.clojure.flow :as flow]
             [lesart.clojure.rules :as rules]))
 
@@ -269,14 +270,60 @@
         finding (if (:kind check) (paths q db check) (ask q db check given))]
     (assoc finding :check n)))
 
+(defn added
+  "Those of the findings `after` a change that were not there `before` it. The lines
+  do not count, since any edit moves them."
+  [before after]
+  (let [same #(-> (dissoc % :line :at :way :then) (update :from dissoc :line))]
+    (loop [left (frequencies (map same before)) [finding & more :as after] after new []]
+      (cond
+        (empty? after) new
+        (pos? (get left (same finding) 0)) (recur (update left (same finding) dec) more new)
+        :else (recur left more (conj new finding))))))
+
 (defn failures
   "Whether checks do what their examples say, `[]` if all do: a check has to
-  report what is in :reports and nothing in :passes."
-  [api checks]
+  report what is in :reports and nothing in :passes. For `opts` see `database`."
+  [api checks & [opts]]
   (vec (for [[n {:keys [reports passes parameters] :as check}] (sort-by key checks)
              [example wanted?] [[reports true] [passes false]]
              :when example
-             :let [db (database api (:options check) [["example.clj" example]])
-                   found (ask (:q api) db check parameters)]
+             :let [found (ask (:q api) (database api opts [["example.clj" example]]) check parameters)]
              :when (not= wanted? (boolean (seq found)))]
          {:check n :wanted (if wanted? :a-report :none) :example example :found (vec found)})))
+
+(defn- wrong [text data] (throw (ex-info text data)))
+
+(defn project
+  "What a project says about its checks, from the text of a file in EDN. All is optional:
+
+    :checks      more checks, by name, see above
+    :without     names of the `checks` here that it does not want
+    :parameters  what checks take, by the name of the check
+    :library     what functions do, also its own, see `lesart.clojure.library`
+    :outside     the keys of a request that hold what somebody sent
+
+  Gives :checks, all that count, :own, those of the project, :parameters for `run`,
+  and :options for `database`. A query can call any function, so run only the checks
+  of those whose code you would run."
+  [text]
+  (let [{own :checks :keys [without parameters library outside] :as given} (edn/read-string (if (str/blank? text) "{}" text))]
+    (when-not (map? given) (wrong "Checks are a map" {:given given}))
+    (when-let [unknown (seq (remove #{:checks :without :parameters :library :outside} (keys given)))]
+      (wrong (str "Not known: " (str/join ", " unknown)) {:unknown (vec unknown)}))
+    (doseq [[n {:keys [about query in reports passes] :as check}] own]
+      (when-not (and (string? about) (vector? query) (= :find (first query)))
+        (wrong (str "The check " n " needs :about, a text, and :query, a vector with :find") {:check n}))
+      (when-not (and (string? reports) (string? passes))
+        (wrong (str "The check " n " needs examples: code that it :reports and code that it :passes") {:check n}))
+      (when-let [unknown (seq (remove #{:about :query :rules :in :parameters :reports :passes} (keys check)))]
+        (wrong (str "The check " n " has unknown " (str/join ", " unknown)) {:check n}))
+      (when-let [missing (seq (remove (set (keys (:parameters check))) in))]
+        (wrong (str "The check " n " needs :parameters for its examples: " (str/join ", " missing)) {:check n})))
+    (when-let [unknown (seq (remove (into (set (keys checks)) (keys own)) (concat without (keys parameters))))]
+      (wrong (str "There are no checks " (str/join ", " unknown)) {:checks (vec unknown)}))
+    {:own (or own {})
+     :checks (merge (apply dissoc checks without) own)
+     ;; Those for the examples are not for the project.
+     :parameters (or parameters {})
+     :options (cond-> {} library (assoc :library library) outside (assoc :outside outside))}))

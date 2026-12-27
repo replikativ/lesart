@@ -568,7 +568,7 @@
         places (mapv (fn [p] (situated env (fresh env) p)) fixed) r (when more (fresh env))
         env (-> env (assoc :code label :function g :left-go (or (:left-go env) (contains? (:regions env) "go")) :regions #{} :recur (cond-> places r (conj r))))]
     (fact env :function g label)
-    (doseq [[i p] (map-indexed vector places)] (fact env :param g i p))
+    (doseq [[i p] (map-indexed vector places)] (fact env :param g i p) (marked env p))
     (when more
       (let [q (fresh env)]
         (fact env :rest g (count fixed) q) (fact env :new r r) (fact env (if (map? more) :mapping :sequence) r) (fact env :slot r "[]" q)))
@@ -821,6 +821,26 @@
    "clojure.test/testing" [:does nil] "clojure.test/is" [:does nil] "clojure.test/are" [:none] "clojure.test/deftest" [:define] "clojure.test/thrown?" [:does nil] "clojure.test/use-fixtures" [:does nil]
    "clojure.test.check.properties/for-all" [:let] "superv.async/go-try" [:does "go"] "superv.async/go-loop-try" [:loop "go"]})
 
+(defn- called-in-template
+  "The names that are called in what the syntax quotes of a macro give."
+  [context tail]
+  (into #{} (keep (fn [x] (when (and (seq? x) (= 'clojure.core/concat (first x)))
+                            (let [[l q] (when (seq? (second x)) (second x))]
+                              (when (and (= 'clojure.core/list l) (seq? q) (= 'quote (first q)) (symbol? (second q)))
+                                (resolve-name context (second q)))))))
+        (tree-seq coll? seq tail)))
+
+(defn- from-templates
+  "The functions that a use of the macro `full` calls, also through other macros."
+  [index full]
+  (loop [now [full] seen #{full} found #{}]
+    (if-let [[m & more] (seq now)]
+      (let [names (remove seen (:runs (get index m)))]
+        (recur (into (vec more) (filter #(= :macro (:kind (get index %)))) names)
+               (into seen names)
+               (into found (filter #(contains? #{:function :multimethod} (:kind (get index %)))) names)))
+      found)))
+
 (defn- macro
   "The value of a form whose head `full` is not a function that is known, `:none`
   if it does not look like a macro."
@@ -847,6 +867,7 @@
                 nil))
             (= :macro (:kind (get index full)))
             (do (when-not (:quiet env) (fact env :unexpanded (:code env) full))
+                (doseq [f (from-templates index full)] (call! env (var-place f) []))
                 (if (and (vector? (first args)) (even? (count (first args))) (every? #(or (symbol? %) (map? %) (vector? %)) (take-nth 2 (first args))))
                   (body (guessed env (first args)) (rest args))
                   (last (mapv #(value env %) args))))
@@ -936,7 +957,7 @@
       :else
       (case head
         ("defn" "defn-") {full (assoc (of-function tail) :kind :function :tail tail :context context)}
-        "defmacro" {full {:kind :macro}}
+        "defmacro" {full {:kind :macro :runs (called-in-template context tail)}}
         ("def" "defonce") {full (cond (set? (last tail)) {:kind :var :value :set}
                                       (instance? java.util.regex.Pattern (last tail)) {:kind :var :value (last tail)}
                                       (and (seq? (last tail)) (#{"fn" "fn*"} (head-name (last tail)))) {:kind :var}
