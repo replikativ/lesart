@@ -8,7 +8,8 @@ not load the code. From this it answers questions ("what is affected if I change
 this?") and runs checks ("does text from a request get into an SQL statement?").
 
 The rules are Datalog for [Datahike](https://github.com/replikativ/datahike), which you
-add yourself:
+add yourself, `org.replikativ/datahike` 0.8.2074 or newer (with an older one they are far
+too slow for real code):
 
 ```clojure
 (require '[datahike.api :as d]
@@ -267,7 +268,7 @@ compared. No macros were expanded:
 
 | | calls that ran and were found | found calls of functions that ran which did run |
 |---|---|---|
-| Geschichte, 25,000 lines | 98.9% | 91.3% |
+| Geschichte, 25,000 lines | 98.8% | 91.3% |
 | Spindel, 28,000 lines | 89.9% | 84.0% |
 
 The rules were written with Geschichte at hand, so its numbers flatter. Spindel is a
