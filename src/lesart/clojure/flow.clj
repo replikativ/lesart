@@ -11,7 +11,8 @@
   so a local name is no place of its own, just another word for where its value
   is. Only parameters, what `recur` sets, vars, and what is in an atom are."
   (:require [clojure.string :as str]
-            [lesart.clojure :as reader]))
+            [lesart.clojure :as reader]
+            [lesart.clojure.library :as library]))
 
 (set! *warn-on-reflection* true)
 
@@ -61,8 +62,17 @@
   (when-let [nodes (seq (distinct (remove nil? nodes)))]
     (let [t (fresh env)] (doseq [n nodes] (fact env :derives t n)) t)))
 
+(defn- marked
+  "Note in which code and line the place `t` is."
+  [env t]
+  (fact env :in t (:code env)) (situated env t (:form env)))
+
 (defn- load! [env base key]
-  (when base (let [t (fresh env)] (fact env :load t base key) t)))
+  (when base
+    (let [t (fresh env)]
+      (fact env :load t base key)
+      (when (str/starts-with? key "['") (marked env t))
+      t)))
 
 (defn- store! [env base key node]
   (when (and base node) (fact env :store (fresh env) base key node)) node)
@@ -72,12 +82,13 @@
   is the place of one that it has all else from, and `type` what it is one of."
   [env kind slots & [over type]]
   (let [t (fresh env)]
-    (fact env :new t t) (fact env kind t)
+    (fact env :new t t) (fact env kind t) (when (seq slots) (marked env t))
     (when over (fact env :over t over))
     (when type (fact env :type t (str "t:" type)))
     (when (:table env) (fact env :table t))
     (doseq [[key node] slots]
       (when node (fact env :slot t key node))
+      (when (str/starts-with? key "['") (fact env :writes t key))
       ;; Also a constant takes the place of what was there.
       (when (and over (not (contains? #{"[]" "[entry]"} key))) (fact env :without t key)))
     t))
@@ -189,6 +200,16 @@
     (let [t (fresh env)] (fact env :guards t node) (fact env :cleans t "*") (assoc-in env [:locals (name symbol)] t))
     env))
 
+(defn- narrow?
+  "Whether the pattern that the form `x` is lets only text through that somebody
+  thought of, not anything as `.` and `[^/]` do. nil if the pattern is not known."
+  [env x]
+  (let [x (if (and (symbol? x) (not (local? env x))) (get-in env [:index (full-name env x) :value]) x)]
+    (when (instance? java.util.regex.Pattern x)
+      (let [s (str x)]
+        (not (or (re-find #"\\[SDWHV]|\[\^" s)
+                 (str/includes? (-> s (str/replace #"\\." "") (str/replace #"\[[^\]]*\]" "")) ".")))))))
+
 (defn- where
   "`env` where `test` was `held?`."
   [env test held?]
@@ -202,7 +223,7 @@
         (= "and" n) (if held? (reduce #(where %1 %2 true) env (rest test)) env)
         (= "or" n) (if held? env (reduce #(where %1 %2 false) env (rest test)))
         (not held?) env
-        (= "re-matches" n) (harmless env b)
+        (= "re-matches" n) (if (false? (narrow? env a)) env (harmless env b))
         (= "contains?" n) (harmless env b)
         (= "=" n) (cond more env (constant? a) (harmless env b) (constant? b) (harmless env a) :else env)
         (lets-nothing-through n) (harmless env a)
@@ -236,25 +257,55 @@
 ;; ---------------------------------------------------------------------------
 ;; Calls
 
+(defn- site!
+  "A new place for a call: in which code and function it is."
+  [{:keys [code regions function] :as env} form]
+  (let [s (fresh env)]
+    (fact env :in s code)
+    (when function (fact env :within s function))
+    (doseq [r regions] (fact env :region s r))
+    (situated env s (or form (:form env)))
+    s))
+
+(defn- library!
+  "What is known about the function `full` of a library that is called at `s`."
+  [{:keys [library form] :as env} s full nodes]
+  (when-let [{:keys [danger cleans effect lazy parks]} (get library full)]
+    (doseq [[kind which how] danger
+            :let [literals (when (seq? form) (vec (rest form)))
+                  shell (when (= :shell which) (first (keep-indexed (fn [i x] (when (#{"-c" "/c" "-Command"} x) (inc i))) literals)))]
+            [i node] (map-indexed vector nodes)
+            :when (and node (or (= :all which) (= i which) (= i shell)))]
+      (fact env :danger kind s (case how :first (load! env node "[0]") :each (load! env node "[]") node)))
+    (when cleans (fact env :cleans s (if (= :all cleans) "*" (name cleans))))
+    (doseq [e effect] (fact env :effect full e))
+    (doseq [i lazy] (when-let [node (nth nodes i nil)] (fact env :lazy s node)))
+    (when (and parks (:left-go env)) (fact env :region s "fn in go"))))
+
+(defn- noted!
+  "A call of a function of Clojure whose value is known, for what else it does."
+  [{:keys [library] :as env} full nodes]
+  (when (get library full)
+    (let [s (site! env nil)]
+      (fact env :names s full)
+      (library! env s full nodes))))
+
 (defn- call!
   "The value of calling what is at `function` with what is at `nodes`."
-  [{:keys [code regions] :as env} function nodes & [form]]
+  [env function nodes & [form]]
   (when function
-    (let [s (fresh env)]
-      (fact env :call s function) (fact env :in s code)
-      (doseq [r regions] (fact env :region s r))
+    (let [s (site! env form)]
+      (fact env :call s function)
       (doseq [[i a] (map-indexed vector nodes) :when a] (fact env :arg s i a))
-      (situated env s (or form (:form env)))
       s)))
 
 (defn- outside!
   "The value of calling something that is not part of the program. It may call the
   functions it is given, and gives something made of its arguments."
-  [{:keys [code regions] :as env} full nodes & [{:keys [nothing?]}]]
-  (let [s (fresh env)]
-    (fact env :names s full) (fact env :in s code)
-    (doseq [r regions] (fact env :region s r))
-    (situated env s (:form env))
+  [env full nodes & [{:keys [nothing?]}]]
+  (let [s (site! env nil)]
+    (fact env :names s full)
+    (library! env s full nodes)
     (doseq [[i a] (map-indexed vector nodes) :when a]
       (fact env :arg s i a) (when-not nothing? (fact env :derives s a) (fact env :may-call s a)))
     s))
@@ -303,7 +354,7 @@
                       "ensure-reduced" "reduced" "unreduced" "clone" "aclone" "disj" "disj!" "realized?" "hash-set*" "take-nth" "nthnext*" "bound-fn*" "make-array" "subseq" "rsubseq" "copy"})
 
 (def ^:private makes-text #{"str" "pr-str" "prn-str" "print-str" "println-str" "format" "subs" "name" "namespace" "keyword" "symbol" "char" "read-string" "bytes" "byte-array" "char-array" "find-keyword" "munge"
-                            "re-find" "re-matches" "re-seq" "re-groups" "re-matcher" "line-seq" "file-seq" "tree-seq" "bean" "iterator-seq" "enumeration-seq" "resultset-seq" "xml-seq" "ex-info" "ex-message" "ex-data" "ex-cause"
+                            "re-find" "re-matches" "re-seq" "re-groups" "re-matcher" "file-seq" "tree-seq" "bean" "iterator-seq" "enumeration-seq" "resultset-seq" "xml-seq" "ex-info" "ex-message" "ex-data" "ex-cause"
                             "slurp" "gensym" "aget" "Throwable->map"})
 
 (def ^:private tells-nothing
@@ -314,6 +365,12 @@
     "simple-keyword?" "qualified-keyword?" "qualified-ident?" "simple-ident?" "associative?" "counted?" "sorted?" "reversible?" "indexed?" "seqable?" "list?" "record?" "char?" "boolean?" "nat-int?" "pos-int?" "neg-int?" "double?" "float?" "ratio?" "rational?" "decimal?" "inst?" "uri?" "bytes?" "any?" "var?" "delay?" "future?"
     "future-done?" "future-cancelled?" "reduced?" "volatile?" "special-symbol?" "class?" "distinct?" "unchecked-add" "unchecked-inc" "unchecked-dec" "unchecked-subtract" "unchecked-multiply" "unchecked-int" "unchecked-long" "unchecked-byte" "unchecked-char" "unchecked-add-int" "unchecked-inc-int" "unchecked-dec-int" "unchecked-subtract-int" "unchecked-multiply-int" "alength" "hash-combine" "hash-ordered-coll" "hash-unordered-coll" "mix-collection-hash" "rationalize" "numerator" "denominator" "abs" "infinite?" "NaN?" "inst-ms" "tagged-literal?"
     "unchecked-negate" "bit-count" "bit-flip" "find-ns" "ns-name" "the-ns" "all-ns" "create-ns" "ns-map" "ns-publics" "ns-interns" "ns-aliases" "ns-refers" "ns-imports" "loaded-libs" "system-time" "start" "remove-ns" "derive" "underive" "isa?" "parents" "ancestors" "descendants" "make-hierarchy" "prefer-method" "remove-method" "remove-all-methods" "prefers" "supers" "bases" "print-method" "enable-console-print!" "flush" "newline"})
+
+(def ^:private reads-now
+  "Functions that have gone through the sequence they are given when they return."
+  #{"doall" "vec" "set" "sort" "reverse" "into-array" "to-array" "object-array" "shuffle" "sorted-set"})
+
+(def ^:private reads-later #{"map" "keep" "mapcat" "map-indexed" "keep-indexed" "partition-by" "partition" "partition-all"})
 
 (defn- mapped
   "What `f` gives for the elements of `colls`."
@@ -326,11 +383,15 @@
   [env n args]
   (let [[x y z & more] args nx (:node x) ny (:node y) nz (:node z) nodes (map :node args)
         in (fn [region] (update env :regions (fnil conj #{}) region))
-        step (fn [f] (function-of env 1 (fn [[p]] (f p))))]
+        step (fn [f] (function-of env 1 (fn [[p]] (f p))))
+        ;; the sequence `t` that reads the others when somebody looks at it
+        later (fn [t] (if (reads-later n)
+                        (let [t (or t (fresh env))] (doseq [c (rest nodes) :when c] (fact env :lazy t c)) t)
+                        t))]
     (case n
-      ("map" "mapv" "pmap" "keep") (if y (listed env (mapped env x (rest args))) (step #(invoke env x [(arg-at %)])))
-      ("map-indexed" "keep-indexed") (if y (listed env (invoke env x [(arg-at nil) (arg-at (elements env ny))])) (step #(invoke env x [(arg-at nil) (arg-at %)])))
-      "mapcat" (if y (listed env (elements env (mapped env x (rest args)))) (step #(elements env (invoke env x [(arg-at %)]))))
+      ("map" "mapv" "pmap" "keep") (if y (later (listed env (mapped env x (rest args)))) (step #(invoke env x [(arg-at %)])))
+      ("map-indexed" "keep-indexed") (if y (later (listed env (invoke env x [(arg-at nil) (arg-at (elements env ny))]))) (step #(invoke env x [(arg-at nil) (arg-at %)])))
+      "mapcat" (if y (later (listed env (elements env (mapped env x (rest args))))) (step #(elements env (invoke env x [(arg-at %)]))))
       ("filter" "remove" "take-while" "drop-while" "filterv")
       (if y (do (mapped env x [y]) ny) (step #(do (invoke env x [(arg-at %)]) %)))
       ("sort-by" "max-key" "min-key" "partition-by" "group-by" "dedupe-by" "split-with")
@@ -440,8 +501,12 @@
       ("meta") nil
       ("ns-resolve" "resolve" "requiring-resolve" "find-var")
       (let [f (last args) s (when (seq? (:form f)) (second (:form f)))] (when (and (symbol? s) (namespace s)) (var-place (full-name (assoc-in env [:context :aliases] {}) s))))
-      (cond (same n) (if (#{"take" "drop" "take-last" "drop-last" "take-nth"} n) (last nodes) (either env (if (#{"disj" "with-meta" "vary-meta"} n) [nx] nodes)))
+      (cond (and (reads-now n) nx) (let [t (fresh env)] (fact env :assign t nx) (fact env :realized t) t)
+            (same n) (if (#{"take" "drop" "take-last" "drop-last" "take-nth"} n) (last nodes) (either env (if (#{"disj" "with-meta" "vary-meta"} n) [nx] nodes)))
             (tells-nothing n) nil
+            (= "line-seq" n) (outside! env "clojure.core/line-seq" nodes)
+            (and (#{"re-find" "re-matches" "re-seq"} n) (narrow? env (:form (first args))))
+            (when-let [t (derived env nodes)] (fact env :cleans t "*") t)
             (makes-text n) (if (= "slurp" n) (outside! env "clojure.core/slurp" nodes) (derived env nodes))
             :else :unknown))))
 
@@ -464,7 +529,7 @@
         found (if n (core env n args) :unknown)]
     (cond
       (str/starts-with? full "lesart.model/") (said env (subs full 13) args)
-      (and (not= :unknown found) (not (:model known))) found
+      (and (not= :unknown found) (not (:model known))) (do (when-not (= "slurp" n) (noted! env full nodes)) found)
       ;; `(->Point 1 2)` makes a new one here, not where `->Point` is defined.
       (:fields known) (object! env :mapping (map (fn [f node] [(str "[':" f "']") node]) (:fields known) nodes) nil (:type known))
       (= :record-of-map (:kind known)) (object! env :mapping nil (first nodes) (:type known))
@@ -501,7 +566,7 @@
   [env label [params & forms] & [around]]
   (let [g (fresh env) [fixed [_ more]] (split-with #(not= '& %) params)
         places (mapv (fn [p] (situated env (fresh env) p)) fixed) r (when more (fresh env))
-        env (-> env (assoc :code label :regions #{} :recur (cond-> places r (conj r))))]
+        env (-> env (assoc :code label :function g :left-go (or (:left-go env) (contains? (:regions env) "go")) :regions #{} :recur (cond-> places r (conj r))))]
     (fact env :function g label)
     (doseq [[i p] (map-indexed vector places)] (fact env :param g i p))
     (when more
@@ -606,7 +671,12 @@
   (value env test)
   (either env [(when then (value (where env test true) then)) (when else (value (where env test false) else))]))
 
-(defn- in-region [env region] (update env :regions (fnil conj #{}) region))
+(defn- in-region
+  "`env` for code that runs in `region`, :elsewhere for another thread."
+  [env region]
+  (if (= :elsewhere region)
+    (update env :regions disj "go")
+    (update env :regions (fnil conj #{}) region)))
 
 (def ^:private does
   "Macros that run what is in them, and give what the last form does."
@@ -618,6 +688,8 @@
   (let [full (str (get-in env [:context :ns]) "/" (name target)) v (var-place full)
         env (assoc env :code full)]
     (fact env :defined full (:path env) (or (at-line env target) (:line env)))
+    (when (or (= "defn-" head) (:private (meta target))) (fact env :private full))
+    (when (and (= "defn" head) (= "-main" (name target))) (fact env :entry full))
     (cond
       (#{"def" "defonce"} head) (some->> (value (assoc env :table true) (last tail)) (fact env :assign v))
       :else (let [functions (function! env tail (fn [params g]
@@ -677,12 +749,16 @@
       ("and" "or") (loop [env env [form & more] args found []]
                      (cond more (let [v (value env form)] (recur (where env form (= "and" n)) more (cond-> found (= "or" n) (conj v))))
                            :else (either env (conj found (value env form)))))
-      ("for") (listed env (value (each env a) (cons 'do (rest args))))
+      ("for") (let [v (value env (second a)) t (or (listed env (value (each env (assoc (vec a) 1 (place v))) (cons 'do (rest args)))) (fresh env))]
+                (when v (fact env :lazy t v))
+                t)
       ("doseq") (do (body (each env a) (rest args)) nil)
       "dotimes" (do (body (bind env (first a) nil) (rest args)) nil)
       "while" (do (value env a) (body env (rest args)) nil)
       "with-open" (let [env (bindings env a)] (doseq [[pattern] (partition 2 a)] (when (symbol? pattern) (some->> (get-in env [:locals (name pattern)]) (fact env :closes (:code env)))))
-                       (body env (rest args)))
+                       (let [v (body env (rest args)) line (site! env nil)]
+                         (doseq [[pattern] (partition 2 a) :when (symbol? pattern) :let [r (get-in env [:locals (name pattern)])] :when (and v r)] (fact env :leaves line r v))
+                         v))
       ("binding" "with-redefs") (do (doseq [[target init] (partition 2 a)]
                                       (let [v (value env init) full (when (symbol? target) (full-name env target))]
                                         (when (and full v (= "binding" n)) (fact env :assign (var-place full) v))))
@@ -740,7 +816,7 @@
 (def ^:private known-macros
   "What macros of common libraries do with their arguments: run them one after
   the other, as Clojure's `let` does, or define something."
-  {"clojure.core.async/go" [:does "go"] "clojure.core.async/thread" [:does nil] "clojure.core.async/go-loop" [:loop "go"] "cljs.core.async/go" [:does "go"] "cljs.core.async/go-loop" [:loop "go"]
+  {"clojure.core.async/go" [:does "go"] "clojure.core.async/thread" [:does :elsewhere] "clojure.core.async/io-thread" [:does :elsewhere] "clojure.core.async/go-loop" [:loop "go"] "cljs.core.async/go" [:does "go"] "cljs.core.async/go-loop" [:loop "go"]
    "cljs.core.async.macros/go" [:does "go"] "cljs.core.async.macros/go-loop" [:loop "go"]
    "clojure.test/testing" [:does nil] "clojure.test/is" [:does nil] "clojure.test/are" [:none] "clojure.test/deftest" [:define] "clojure.test/thrown?" [:does nil] "clojure.test/use-fixtures" [:does nil]
    "clojure.test.check.properties/for-all" [:let] "superv.async/go-try" [:does "go"] "superv.async/go-loop-try" [:loop "go"]})
@@ -751,10 +827,11 @@
   [{:keys [index expand context] :as env} full [head & args :as form]]
   (let [[what region] (known-macros full) n (name head) channel #(object! env :state [["val" %]])]
     (case what
-      :does (let [v (body (cond-> env region (in-region region)) (cond->> args (= "superv.async/go-try" full) rest))] (if (re-find #"async/(go|thread)" full) (channel v) v))
+      :does (let [v (body (cond-> env region (in-region region)) (cond->> args (= "superv.async/go-try" full) rest))] (if (re-find #"async/(go|thread|io-thread)" full) (channel v) v))
       :loop (channel (looped (in-region env region) (first (filter vector? args)) (rest (drop-while (complement vector?) args))))
       :let (body (bindings env (first args)) (rest args))
-      :define (definition! env "defn" (first args) (cons [] (rest args)))
+      :define (do (when (symbol? (first args)) (fact env :entry (str (:ns context) "/" (name (first args)))))
+                  (definition! env "defn" (first args) (cons [] (rest args))))
       :none nil
       (let [expanded (when (and expand (not (:functions? (get index full)))) (expand (:ns context) form))]
         (cond
@@ -821,7 +898,7 @@
           (let [found (if core? :none (macro env full form)) n (second (re-matches #"clojure\.core\.async/(.*)" full))]
             (cond (not= :none found) found
                   (and n (#{"<!" "<!!" ">!" ">!!" "take!" "put!" "offer!" "poll!" "chan" "promise-chan"} n))
-                  (let [args (mapv #(arg env %) args)] (when (str/ends-with? n "!!") (outside! env full (map :node args) {:nothing? true})) (core-async env n args))
+                  (let [args (mapv #(arg env %) args)] (noted! env full (map :node args)) (core-async env n args))
                   :else (invoke env {:form head} (mapv #(arg env %) args)))))))))
 
 (defn- value
@@ -861,6 +938,7 @@
         ("defn" "defn-") {full (assoc (of-function tail) :kind :function :tail tail :context context)}
         "defmacro" {full {:kind :macro}}
         ("def" "defonce") {full (cond (set? (last tail)) {:kind :var :value :set}
+                                      (instance? java.util.regex.Pattern (last tail)) {:kind :var :value (last tail)}
                                       (and (seq? (last tail)) (#{"fn" "fn*"} (head-name (last tail)))) {:kind :var}
                                       :else {:kind :var})}
         "defmulti" {full {:kind :multimethod}}
@@ -913,7 +991,14 @@
 
 (defn- file-facts [opts index methods model? [path forms]]
   (let [facts (volatile! (transient [])) base {:facts facts :counter (volatile! 0) :file path :path path :index index :java-methods methods
+                                               :library (merge library/functions (:library opts))
                                                :expand (when-not model? (:expand opts)) :locals {} :regions #{}}]
+    (doseq [{:keys [form context line text]} forms :when (some? form)
+            ;; Also what is quoted may be used, by a macro.
+            :let [code (or (first (keys (defined context form))) (str (:ns context)))]
+            used (into #{} (comp (filter symbol?) (map #(resolve-name context %)) (filter #(contains? index %)) (remove #{code}))
+                       (tree-seq coll? seq form))]
+      (vswap! facts conj! [:uses code used]))
     (doseq [{:keys [form context line text]} forms :when (some? form)]
       (try
         (value (assoc base :context context :line line :code (str (:ns context)) :form nil) form)
@@ -929,6 +1014,7 @@
                macro, which answers what that turns into, or nil
     :models    more files, that say what libraries do. They count instead of
                files that define the same
+    :library   what functions of more libraries do, see `lesart.clojure.library`
     :platform  what to read of `.cljc` files, `:clj` unless told otherwise"
   [{:keys [models] :as opts} files]
   (let [read (fn [files] (mapv (fn [[path text]] [path (forms-of opts path text)]) (filter #(reader/clojure-file? (first %)) files)))

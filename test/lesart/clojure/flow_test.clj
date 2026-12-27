@@ -136,3 +136,12 @@
   (is (= #{[3 "m/f"]}
          (d/q '[:find ?l ?n :in $ % :where (finding ?x ?s _) [?s :line ?l] [?x :name ?n]]
               (database {} (program ["(defn f [r]" "  (db/run! nil (db/param r)))"])) rules/rules))))
+
+(deftest patterns-that-check
+  (testing "a pattern that lets anything through checks nothing"
+    (is (reaches? "(when (re-matches #\"a.*\" x) (db/run! nil x))"))
+    (is (reaches? "(when (re-matches #\"[^/]+\" x) (db/run! nil x))"))
+    (is (not (reaches? "(when (re-matches #\"[a-z.]+\\.txt\" x) (db/run! nil x))"))))
+  (testing "what a pattern found"
+    (is (not (reaches? "(when-let [[_ y] (re-matches #\"/([a-z]+)\" x)] (db/run! nil y))")))
+    (is (reaches? "(when-let [[_ y] (re-matches #\"/(.+)\" x)] (db/run! nil y))"))))

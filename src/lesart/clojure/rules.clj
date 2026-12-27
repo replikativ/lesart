@@ -7,9 +7,11 @@
 
 (def schema
   (into {:name {:db/unique :db.unique/identity}
-         :region {:db/cardinality :db.cardinality/many}}
+         :region {:db/cardinality :db.cardinality/many}
+         :effect {:db/cardinality :db.cardinality/many}}
         (for [a [:content :new :assign :derives :guards :cleans :over :without :calls :may-call :in :label :returns :names :type :method/of :method/function :method-call/site :method-call/on :closes :receiver :unexpanded :taints
-                 :load/base :load/field :store/base :store/field :store/node :slot/of :slot/field :slot/node
+                 :load/base :load/field :store/base :store/field :store/node :slot/of :slot/field :slot/node :within :writes :lazy :danger/kind :danger/site :danger/node :leaves/resource :leaves/node :leaves/site
+                 :site/target :code/calls :holds :from :uses :finding/code :finding/site :finding/kind
                  :arg/site :arg/node :param/of :param/node :rest/of :rest/node :sink/kind :sink/node]]
           [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])))
 
@@ -122,10 +124,12 @@
 
     ;; Where it does harm, also through what a model says of a library.
     [(harms ?n ?o) [?k :sink/node ?n] [?k :sink/kind ?o]]
+    [(harms ?n ?o) [?k :danger/node ?n] [?k :danger/kind ?o] [?k :danger/site ?s] [?s :in ?f] [?f :model true]]
     [(harms ?m ?o) (harms ?n ?o) [?n :assign ?m]]
     [(harms ?m ?o) (harms ?n ?o) [?n :derives ?m] (not [?n :cleans ?o])]
     [(harms ?a ?o) (harms ?p ?o) (given ?s ?p ?a) [?s :in ?f] [?f :model true]]
-    [(finding ?f ?s ?o) (harms ?p ?o) (given ?s ?p ?a) [?s :in ?f] (not [?f :model true]) (carries ?a ?o)]])
+    [(finding ?f ?s ?o) (harms ?p ?o) (given ?s ?p ?a) [?s :in ?f] (not [?f :model true]) (carries ?a ?o)]
+    [(finding ?f ?s ?o) [?k :danger/node ?a] (at ?a ?o) [?k :danger/kind ?o] [?k :danger/site ?s] [?s :in ?f] (not [?f :model true])]])
 
 (def rules (into flow taint))
 
@@ -136,6 +140,44 @@
 (def ^:private request-keys
   "Where a Ring request has what somebody sent."
   [:params :query-params :form-params :path-params :route-params :body-params :multipart-params :query-string :uri :headers :cookies :body])
+
+(def ^:private results
+  "All that `analysis` asks for, in one go."
+  '[[(result ?k ?a ?b ?c) (target ?a ?b) [(ground :target) ?k] [(identity ?a) ?c]]
+    [(result ?k ?a ?b ?c) (edge ?a ?b) [(ground :calls) ?k] [(identity ?a) ?c]]
+    [(result ?k ?a ?b ?c) (finding ?a ?b ?c) [(ground :finding) ?k]]
+    [(result ?k ?a ?b ?c) (carries ?a ?b) [(ground :holds) ?k] [(identity ?a) ?c]]
+    [(result ?k ?a ?b ?c) (from ?a ?b) [(ground :from) ?k] [(identity ?a) ?c]]
+
+    ;; Where the value of a place was before, across calls and collections.
+    [(from ?p ?a) (given _ ?p ?a)]
+    [(from ?s ?n) (target ?s ?g) [?g :returns ?n]]
+    [(from ?n ?a) [?n :load/field ?f] (read-from ?n ?p) [?x :slot/of ?p] [?x :slot/field ?f] [?x :slot/node ?a]]
+    [(from ?n ?a) [?n :load/kind _] (read-from ?n ?p) [?x :slot/of ?p] [?x :slot/element true] [?x :slot/node ?a]]
+    [(from ?n ?a) [?n :load/kind :each] (read-from ?n ?p) [?x :slot/of ?p] [?x :slot/kind :entry] [?x :slot/node ?a]]
+    [(from ?n ?a) [?n :load/field ?f] (read-from ?n ?p) [?x :store/field ?f] [?x :store/base ?b] (at ?b ?p) [?x :store/node ?a]]])
+
+(defn analysis
+  "What the rules find in `db`, which has a `transaction`, as data to add to it, so
+  that a check does not have to work it out again. `q` is the function for queries:
+
+    :site/target   the functions that a call can run
+    :code/calls    who calls whom, by name
+    :holds         kinds of harm that a value from outside can do at a place
+    :from          the places that a place has its value from, across calls and
+                   collections, besides what the code itself says
+    :finding/…     where such a value gets to: its code, its site, and the kind"
+  [q db]
+  (let [made (volatile! 0)
+        row (fn [& avs] (let [e (str "row" (vswap! made inc))] (map (fn [[a v]] [:db/add e a v]) (partition 2 avs))))]
+    (into [] (mapcat (fn [[kind a b c]]
+                       (case kind
+                         :target [[:db/add a :site/target b]]
+                         :calls [[:db/add a :code/calls b]]
+                         :holds [[:db/add a :holds b]]
+                         :from [[:db/add a :from b]]
+                         :finding (row :finding/code a :finding/site b :finding/kind c))))
+          (q '[:find ?k ?a ?b ?c :in $ % :where (result ?k ?a ?b ?c)] db (into rules results)))))
 
 (defn transaction
   "The facts as data for an empty database with `schema`. With `:outside` in the
@@ -148,7 +190,7 @@
          id (fn [name] (or (@ids name) (let [n (vswap! made inc)] (vswap! ids assoc name n) (add n :name name) n)))
          row (fn [& avs] (let [e (vswap! made inc)] (doseq [[a v] (partition 2 avs)] (add e a v))))
          kind-name #(str "~" (name %))
-         kinds (into (sorted-set) (concat kinds (keep (fn [[op a b]] (case op :sink (name a) :clean-of (when (not= "*" b) b) nil)) facts)))
+         kinds (into (sorted-set) (concat (when (some #(= :source (first %)) facts) kinds) (keep (fn [[op a b]] (case op (:sink :danger) (name a) :clean-of (when (not= "*" b) b) nil)) facts)))
          methods (into #{} (keep (fn [[op a]] (when (= :method op) a))) facts)
          typed (into #{} (keep (fn [[op a]] (when (= :type op) a))) facts)
          tables (into #{} (keep (fn [[op a]] (when (= :table op) a))) facts)
@@ -160,7 +202,7 @@
        (case op
          :without (do (add (id a) op (id b)) (add (id b) :replaced true))
          :type (do (add (id a) :type (id b)) (when (methods b) (add (id a) :matters true)))
-         (:new :assign :derives :guards :over :may-call :in :closes :receiver :names :unexpanded) (add (id a) op (id b))
+         (:new :assign :derives :guards :over :may-call :in :within :writes :lazy :uses :closes :receiver :names :unexpanded) (add (id a) op (id b))
          :call (add (id a) :calls (id b))
          :return (add (id a) :returns (id b))
          :function (do (add (id a) :function true) (add (id a) :matters true) (add (id a) :label (id b)))
@@ -185,6 +227,9 @@
          :rest (row :rest/of (id a) :rest/index b :rest/node (id c))
          :cleans (doseq [k (if (= "*" b) kinds [(name b)])] (add (id a) :cleans (id (kind-name k))))
          :source (doseq [k kinds] (add (id a) :new (id (kind-name k))))
+         :danger (row :danger/kind (id (kind-name a)) :danger/site (id b) :danger/node (id c))
+         :leaves (row :leaves/site (id a) :leaves/resource (id b) :leaves/node (id c))
+         (:realized :private :entry) (add (id a) op true)
          :sink (row :sink/kind (id (kind-name a)) :sink/node (id b))
          :region (add (id a) :region b)
          :line (add (id a) :line b)
