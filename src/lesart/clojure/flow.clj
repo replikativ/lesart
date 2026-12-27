@@ -1029,21 +1029,28 @@
   (when (and (seq? form) (#{"deftype" "defrecord" "reify" "proxy" "defn" "defn-" "def" "extend-type"} (head-name form)))
     (->> (tree-seq coll? seq form) (filter seq?) (keep #(when (and (symbol? (first %)) (parameters? (second %))) (name (first %)))) set)))
 
-(defn- file-facts [opts index methods model? [path forms]]
-  (let [facts (volatile! (transient [])) base {:facts facts :counter (volatile! 0) :file path :path path :index index :java-methods methods
-                                               :library (merge library/functions (:library opts))
-                                               :expand (when-not model? (:expand opts)) :locals {} :regions #{}}]
+(defn- file-facts [{:keys [names-only] :as opts} index methods model? [path forms]]
+  (let [names-only? (and names-only (names-only path))
+        facts (volatile! (transient []))
+        base {:facts facts :counter (volatile! 0) :file path :path path :index index :java-methods methods
+              :library (merge library/functions (:library opts))
+              :expand (when-not model? (:expand opts)) :locals {} :regions #{}}]
     (doseq [{:keys [form context line text]} forms :when (some? form)
             ;; Also what is quoted may be used, by a macro.
             :let [code (or (first (keys (defined context form))) (str (:ns context)))]
             used (into #{} (comp (filter symbol?) (map #(resolve-name context %)) (filter #(contains? index %)) (remove #{code}))
                        (tree-seq coll? seq form))]
       (vswap! facts conj! [:uses code used]))
-    (doseq [{:keys [form context line text]} forms :when (some? form)]
-      (try
-        (value (assoc base :context context :line line :code (str (:ns context)) :form nil) form)
-        (catch StackOverflowError _ (vswap! facts conj! [:unread path line "Nested too deeply"]))
-        (catch Exception e (vswap! facts conj! [:unread path line (str (or (ex-message e) (class e)) ": " (first (str/split-lines text)))]))))
+    (if names-only?
+      (doseq [{:keys [form context line]} forms, [full] (when (some? form) (defined context form))]
+        (vswap! facts conj! [:defined full path line])
+        ;; What nothing uses is no mistake here.
+        (vswap! facts conj! [:entry full]))
+      (doseq [{:keys [form context line text]} forms :when (some? form)]
+        (try
+          (value (assoc base :context context :line line :code (str (:ns context)) :form nil) form)
+          (catch StackOverflowError _ (vswap! facts conj! [:unread path line "Nested too deeply"]))
+          (catch Exception e (vswap! facts conj! [:unread path line (str (or (ex-message e) (class e)) ": " (first (str/split-lines text)))])))))
     (doseq [ns-name (distinct (keep (comp :ns :context) forms))]
       ;; For what is in no definition. It has no line.
       (vswap! facts conj! [:defined (str ns-name) path nil])
@@ -1058,6 +1065,8 @@
     :models    more files, that say what libraries do. They count instead of
                files that define the same
     :library   what functions of more libraries do, see `lesart.clojure.library`
+    :names-only  a function of the path of a file, whether to read only which names
+               it defines and uses: for tests, say, which can be half of the code
     :platform  what to read of `.cljc` files, `:clj` unless told otherwise"
   [{:keys [models] :as opts} files]
   (let [read (fn [files] (mapv (fn [[path text]] [path (forms-of opts path text)]) (filter #(reader/clojure-file? (first %)) files)))

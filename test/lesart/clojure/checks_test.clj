@@ -135,3 +135,11 @@
     (is (= #{{:library "clojure.core/println" :count-code 2} {:library "clojure.core/slurp" :count-code 1}}
            (set (ask '[:find ?library (count ?code) :in $ % :where [?site :names ?l] [?l :name ?library] [?site :in ?code]]))))
     (is (thrown-with-msg? Exception #"Not known after :find" (ask '[:find [?n ...] :in $ % :where [_ :name ?n]])))))
+
+(deftest files-of-which-only-names-are-read
+  (let [files [["src/shop.clj" "(ns shop) (defn- f [x] x) (defn g [x] (slurp x))"]
+               ["test/shop_test.clj" "(ns shop-test (:require [clojure.test :refer [deftest is]] [shop])) (deftest t (is (#'shop/f 1)) (shop/g (:params {})))"]]
+        found (fn [opts] (let [db (checks/database api opts files)]
+                           [(map :check (checks/run d/q db checks/checks)) (map :code (checks/ask d/q db (:callers checks/questions) {:name "shop/g"}))]))]
+    (is (= [[:path-from-outside] ["shop-test/t"]] (found {})))
+    (is (= [[] []] (found {:names-only #(clojure.string/starts-with? % "test")})) "but f is used")))
