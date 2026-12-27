@@ -127,14 +127,20 @@ How to write one, whether you are a person or an agent:
 1. **Begin with the two examples**, the code it must report and the code it must not.
    `failures` tells whether the query agrees with them. A check without both is refused.
 2. **Look at the facts** of the example before you write the query:
-   `(lesart.clojure.flow/program {} [["a.clj" example]])`.
+   `(checks/facts d/q (checks/database api {} [["a.clj" example]]))`.
 3. **Write the query.** Name what you find `?code` and `?site`: these give the path and
    the line. `?at` is one more place. Any other name shows up as it is.
 4. **Run it on the project** and read some of what it reports. If much of it is fine,
    add such a case to `:passes` and make the query narrower.
 
 A query can call any function on the classpath, so run only the checks of projects
-whose code you would run, too.
+whose code you would run, too, or bind `datahike.query.resolve/*symbol-resolver*` to
+`safe-symbol-resolver` (and register `lesart.clojure.checks/nearly?`).
+
+[Geschichte](https://github.com/replikativ/geschichte) does all of this for a
+repository, from the command line and from a REPL: `ges code check` runs the checks,
+with those in a file `lesart.edn`, and `ges code check main` reports only what is new
+since the branch `main`.
 
 ### What there is to ask for
 
@@ -213,6 +219,8 @@ with known mistakes. Take what they report for a place to look at.
 
 ## What it misses
 
+- **Two platforms.** A `.cljc` file is read as Clojure, also where ClojureScript calls
+  it. `:platform :cljs` reads the other side.
 - **Order.** An atom has all that was ever put into it, at any time.
 - **Who asked.** A function that makes a map from its arguments gives the same map to
   all that call it, with the values of all. Long ways are often wrong for this reason.

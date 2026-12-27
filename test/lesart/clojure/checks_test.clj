@@ -62,7 +62,7 @@
     (is (= #{"shop/item"} (codes :key-writes {:key ":item/price"})))
     (is (= #{["shop/named" "clojure.core/println"] ["shop/show" "clojure.core/println"]} (set (map (juxt :code :library) (ask :ends-up {:name "shop/item"})))))
     (is (contains? (codes :comes-from {:name "shop/show"}) "shop/item"))
-    (is (= #{["output" "shop/show" 5]} (set (map (juxt :effect :code (comp :line :at)) (ask :does {:name "shop/-main"})))))
+    (is (= #{["output" "shop/show" 5]} (set (map (juxt :effect :code :line) (ask :does {:name "shop/-main"})))))
     (is (thrown-with-msg? Exception #"needs :name" (ask :callers {})))))
 
 (deftest only-what-a-change-adds
@@ -123,3 +123,15 @@
     (is (= [["shop" nil] ["shop/f-test" 3] ["shop/routes" 4]]
            (sort-by first (map (juxt :code :line) (checks/ask d/q db (:affected checks/questions) {:name "shop/f"})))))
     (is (= #{"shop.cljs"} (set (map :path (checks/ask d/q db (:affected checks/questions) {:name "shop/f"})))))))
+
+(deftest facts-to-ask-for
+  (let [facts (set (checks/facts d/q (shop "(defn f [m] (:item/price m))" "(defn g [] (println (f 1)))")))]
+    (is (contains? facts ["shop/g" :code/calls "shop/f"]))
+    (is (contains? facts ["clojure.core/println" :effect "output"]))
+    (is (some (fn [[_ a v]] (= [:load/field "[':item/price']"] [a v])) facts))))
+
+(deftest queries-of-ones-own
+  (let [ask (fn [query] (checks/ask d/q (shop "(defn f [] (println 1) (slurp \"a\"))" "(defn g [] (println 2))") {:query query :in []} {}))]
+    (is (= #{{:library "clojure.core/println" :count-code 2} {:library "clojure.core/slurp" :count-code 1}}
+           (set (ask '[:find ?library (count ?code) :in $ % :where [?site :names ?l] [?l :name ?library] [?site :in ?code]]))))
+    (is (thrown-with-msg? Exception #"Not known after :find" (ask '[:find [?n ...] :in $ % :where [_ :name ?n]])))))

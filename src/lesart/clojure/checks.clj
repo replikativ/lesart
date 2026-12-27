@@ -164,8 +164,8 @@
                 :query '[:find ?code ?argument :in $ % ?name :where
                          [?f :name ?name] [?g :label ?f] [?g :named true] [?q :param/of ?g] [?q :param/index ?argument] [?q :param/node ?p] (moves ?m ?p) [?m :site/target ?h] [?h :named true] [?h :label ?code]]}
    :does {:about "What a function does besides giving a value, and where: \"output\", \"io\", \"state\", \"blocks\"." :in [:name]
-          :query '[:find ?effect ?code ?at :in $ % ?name :where
-                   [?f :name ?name] [?g :label ?f] [?site :within ?g] (does ?site ?effect ?at) [?at :in ?code]]}})
+          :query '[:find ?effect ?code ?site :in $ % ?name :where
+                   [?f :name ?name] [?g :label ?f] [?call :within ?g] (does ?call ?effect ?site) [?site :in ?code]]}})
 
 (defn nearly?
   "Whether two keys differ in one letter: another one, one more, or two swapped. Short
@@ -202,12 +202,21 @@
                    :path (or (path c) (second (re-matches #"(.*)#\d+" n)))
                    :line (line e)}]))))
 
+(defn- result-names
+  "Of what a query finds: `?code` is :code, and `(count ?code)` :count-code."
+  [query]
+  (mapv (fn [found]
+          (let [variable (fn [v] (when (and (symbol? v) (str/starts-with? (name v) "?")) (subs (name v) 1)))
+                n (or (variable found) (when (seq? found) (some->> (variable (last found)) (str (first found) "-"))))]
+            (keyword (or n (throw (ex-info (str "Not known after :find: " (pr-str found) ". It takes variables, and aggregates like (count ?code).") {:query query}))))))
+        (take-while (complement keyword?) (rest query))))
+
 (defn ask
   "The answers to a check or a question as maps, by the names of its variables.
-  A place has its code, path and line. `q` is the function for queries, `db` has
+  A place has its code, path and line, and an aggregate is called as in :count-code. `q` is the function for queries, `db` has
   what `lesart.clojure.rules/analysis` found."
   [q db {:keys [query] :as check} parameters]
-  (let [names (map #(keyword (subs (str %) 1)) (take-while symbol? (rest query)))
+  (let [names (result-names query)
         rows (apply q query db (into rules (:rules check)) (arguments check parameters))
         place (places q db (into #{} (mapcat (fn [row] (keep (fn [[k v]] (when (#{:code :site :at} k) v)) (map vector names row)))) rows))
         at (fn [e] (select-keys (place e) [:path :line]))]
@@ -294,6 +303,22 @@
         db (if load (load (triples transaction)) (db-with empty transaction))]
     (db-with db (rules/analysis q db))))
 
+(def ^:private facts-to-ask-for
+  #{:path :line :uses :code/calls :private :entry :in :names :effect :site/target :within :region :load/field :writes
+    :arg/site :arg/index :arg/node :unexpanded})
+
+(defn facts
+  "What there is to ask for in `db`, for somebody who writes a query: all `[entity
+  attribute value]` that the documentation explains, with the names of the entities
+  that have one. For a few lines of code, as in an example."
+  [q db]
+  (let [name-of (into {} (q '[:find ?e ?n :where [?e :name ?n]] db))
+        named (fn [e] (name-of e e))
+        ref? (fn [a] (= :db.type/ref (:db/valueType (get rules/schema a))))]
+    (->> (q '[:find ?e ?a ?v :in $ [?a ...] :where [?e ?a ?v]] db (vec facts-to-ask-for))
+         (map (fn [[e a v]] [(named e) a (if (ref? a) (named v) v)]))
+         (sort-by (fn [[e a v]] [(if (string? e) 0 1) (str e) (str a) (str v)])))))
+
 (defn run
   "What the checks find in `db`: each finding with the name of its check, and for
   those that follow values from outside with the way, see `paths`. `parameters`
@@ -338,14 +363,17 @@
     :parameters  what checks take, by the name of the check
     :library     what functions do, also its own, see `lesart.clojure.library`
     :outside     the keys of a request that hold what somebody sent
+    :platform    what to read of `.cljc` files, :clj unless told otherwise
 
-  Gives :checks, all that count, :own, those of the project, :parameters for `run`,
-  and :options for `database`. A query can call any function, so run only the checks
-  of those whose code you would run."
-  [text]
-  (let [{own :checks :keys [without parameters library outside] :as given} (edn/read-string (if (str/blank? text) "{}" text))]
+  Gives :checks, all that count, :own, those of the project, :without, :parameters for
+  `run`, and :options for `database`. `others` are names of checks that are not here,
+  which :without can have as well. A query can call any function, so run only the checks
+  of those whose code you would run, or bind
+  `datahike.query.resolve/*symbol-resolver*` to `safe-symbol-resolver`."
+  [text & [others]]
+  (let [{own :checks :keys [without parameters library outside platform] :as given} (edn/read-string (if (str/blank? text) "{}" text))]
     (when-not (map? given) (wrong "Checks are a map" {:given given}))
-    (when-let [unknown (seq (remove #{:checks :without :parameters :library :outside} (keys given)))]
+    (when-let [unknown (seq (remove #{:checks :without :parameters :library :outside :platform} (keys given)))]
       (wrong (str "Not known: " (str/join ", " unknown)) {:unknown (vec unknown)}))
     (doseq [[n {:keys [about query in reports passes] :as check}] own]
       (when-not (and (string? about) (vector? query) (= :find (first query)))
@@ -356,10 +384,10 @@
         (wrong (str "The check " n " has unknown " (str/join ", " unknown)) {:check n}))
       (when-let [missing (seq (remove (set (keys (:parameters check))) in))]
         (wrong (str "The check " n " needs :parameters for its examples: " (str/join ", " missing)) {:check n})))
-    (when-let [unknown (seq (remove (into (set (keys checks)) (keys own)) (concat without (keys parameters))))]
+    (when-let [unknown (seq (remove (-> (set (keys checks)) (into (keys own)) (into others)) (concat without (keys parameters))))]
       (wrong (str "There are no checks " (str/join ", " unknown)) {:checks (vec unknown)}))
-    {:own (or own {})
+    {:own (or own {}) :without (set without)
      :checks (merge (apply dissoc checks without) own)
      ;; Those for the examples are not for the project.
      :parameters (or parameters {})
-     :options (cond-> {} library (assoc :library library) outside (assoc :outside outside))}))
+     :options (cond-> {} library (assoc :library library) outside (assoc :outside outside) platform (assoc :platform platform))}))
