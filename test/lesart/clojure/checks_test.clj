@@ -182,6 +182,13 @@
 
 (def ^:private bad "(ns b (:require [next.jdbc :as jdbc])) (defn show [db {:keys [params]}] (jdbc/execute! db [(str \"x\" (:id params))]))")
 
+(deftest a-key-that-is-read-once
+  (let [found (fn [& forms] (map :code (checks/run d/q (apply shop forms) (select-keys checks/checks [:misspelled-key]))))
+        make "(defn make [] {:address 1})" once "(defn f [] (:adress (make)))"]
+    (is (= ["shop/f"] (found make once)))
+    (is (= [] (found make once "(defn g [] (:adress (make)))")) "twice is no slip")
+    (is (= [] (found make once "(defn g [] {:adress 2})")))))
+
 (deftest one-file-does-not-stop-the-others
   (doseq [text ["(ns c (:refer-clojure :exclude map))" "(ns c (:refer-clojure :only 5 :rename 5))" "(ns c (:refer-clojure :exclude [[a]]))"
                 "(ns c) (lesart.model/sink x y) (lesart.model/effect x)" "(ns c) (let [{:keys x} 1])" "(ns c) (let a 1)"

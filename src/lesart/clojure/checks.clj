@@ -141,8 +141,7 @@
    :misspelled-key
    {:about "A key is read, at one place only, that nothing in the program writes, but for one letter it is one that something writes."
     :query '[:find ?code ?site ?key ?written :in $ % :where
-             [?site :load/field ?f] (not [?f :written true]) (not [?site :outside true]) [?f :name ?key] [(clojure.string/starts-with? ?key "[':")] [?site :in ?code]
-             (not-join [?f ?site] [?other :load/field ?f] [(not= ?other ?site)])
+             [?f :read-once true] (not [?f :written true]) [?site :load/field ?f] (not [?site :outside true]) [?f :name ?key] [?site :in ?code]
              [?w :written true] [?w :name ?written] [(clojure.string/starts-with? ?written "[':")]
              ;; The same first letter, so that not all keys are compared with all.
              [(subs ?key 0 4) ?start] [(subs ?written 0 4) ?start] [(lesart.clojure.checks/nearly? ?key ?written)]]
@@ -360,11 +359,13 @@
        (mapv #(zipmap [:path :line :message] %))))
 
 (defn- triples
-  "What is added in `transaction`, once each, and the last value of what has only one."
-  [transaction]
+  "What is added in `transaction`, once each, and the last value of what has only one.
+  New entities, which have a text instead of a number, get the numbers after `last-id`."
+  [transaction last-id]
   (let [many? (into #{} (keep (fn [[a {:db/keys [cardinality]}]] (when (= :db.cardinality/many cardinality) a))) rules/schema)
-        ones (HashMap.) manies (HashSet.)]
-    (doseq [[_ e a v] transaction]
+        ones (HashMap.) manies (HashSet.) ids (HashMap.)]
+    (doseq [[_ e a v] transaction
+            :let [e (if (string? e) (or (.get ids e) (let [id (+ last-id 1 (.size ids))] (.put ids e id) id)) e)]]
       (if (many? a) (.add manies [e a v]) (.put ones [e a] v)))
     (concat manies (map (fn [[[e a] v]] [e a v]) ones))))
 
@@ -379,8 +380,11 @@
   cannot take all memory, see `lesart.clojure.rules/analysis` and `light?`."
   [{:keys [db-with empty load] :as api} opts files]
   (let [transaction (rules/transaction opts (flow/program opts files))
-        db (if load (load (triples transaction)) (db-with empty transaction))]
-    (db-with db (rules/analysis api db))))
+        last-id (transduce (map second) max 0 transaction)
+        db (if load (load (triples transaction last-id)) (db-with empty transaction))
+        found (rules/analysis api db)]
+    ;; To make the database again is much faster than to add as much as it has.
+    (if load (load (triples (concat transaction found) last-id)) (db-with db found))))
 
 (def ^:private facts-to-ask-for
   #{:path :line :uses :code/calls :private :entry :in :names :effect :site/target :within :region :load/field :writes
