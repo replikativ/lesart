@@ -272,6 +272,9 @@
      (doseq [place (from-outside outside facts)] (add (id place) :outside true))
      ;; Ring gives the body as a stream. To read that is not to open a file by a name.
      (doseq [[op a _ c] facts :when (and (= :load op) (= "[':body']" c))] (add (id a) :stream true))
+     (doseq [[place sites] (reduce (fn [sites [op a _ c]] (if (= :load op) (update sites c (fnil conj #{}) a) sites)) {} facts)
+             :when (and (str/starts-with? place "[':") (= 1 (count sites)))]
+       (add (id place) :read-once true))
      (doseq [[op a b c d] facts]
        (case op
          :writes (do (add (id a) op (id b)) (add (id b) :written true))
