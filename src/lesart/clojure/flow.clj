@@ -11,19 +11,10 @@
   so a local name is no place of its own, just another word for where its value
   is. Only parameters, what `recur` sets, vars, and what is in an atom are."
   (:require [clojure.string :as str]
-            [lesart.clojure :as reader]
+            [lesart.clojure :as reader :refer [head-name let-like parameters? resolve-name unqualified-name]]
             [lesart.clojure.library :as library]))
 
 (set! *warn-on-reflection* true)
-
-(def ^:private resolve-name @#'reader/resolve-name)
-(def ^:private read-slices @#'reader/read-slices)
-(def ^:private slices-of-ns @#'reader/slices)
-(def ^:private head-name @#'reader/head-name)
-(def ^:private parameters? @#'reader/parameters?)
-(def ^:private let-like @#'reader/let-like)
-(def ^:private unqualified-name @#'reader/unqualified-name)
-(def ^:private platforms @#'reader/platforms)
 
 (declare value body invoke call-var function! copy! arities)
 
@@ -46,7 +37,12 @@
   [{:keys [line]} form]
   (when-let [l (:line (meta form))] (+ (long line) (dec (long l)))))
 
-(defn- situated [env node form] (when-let [l (at-line env form)] (fact env :line node l)) node)
+(defn- situated [{:keys [several code path] :as env} node form]
+  (when-let [l (at-line env form)]
+    (fact env :line node l)
+    ;; The code does not say it if two files define the same, as `a.clj` and `a.cljs`.
+    (when (contains? several code) (fact env :path node path)))
+  node)
 
 (defn- either
   "The place of what is at any of `nodes`."
@@ -270,14 +266,13 @@
 
 (defn- library!
   "What is known about the function `full` of a library that is called at `s`."
-  [{:keys [library form] :as env} s full nodes]
+  [{:keys [library arguments] :as env} s full nodes]
   (when-let [{:keys [danger cleans effect lazy parks]} (get library full)]
     (doseq [[kind which how] danger
-            :let [literals (when (seq? form) (vec (rest form)))
-                  shell (when (= :shell which) (first (keep-indexed (fn [i x] (when (#{"-c" "/c" "-Command"} x) (inc i))) literals)))]
+            :let [shell (when (= :shell which) (first (keep-indexed (fn [i x] (when (#{"-c" "/c" "-Command"} x) (inc i))) arguments)))]
             [i node] (map-indexed vector nodes)
             :when (and node (or (= :all which) (= i which) (= i shell)))]
-      (fact env :danger kind s (case how :first (load! env node "[0]") :each (load! env node "[]") node)))
+      (fact env :danger kind s (case how :first (load! env node "[0]") :each (load! env node "[]") :inside (derived env [node]) node)))
     (when cleans (fact env :cleans s (if (= :all cleans) "*" (name cleans))))
     (doseq [e effect] (fact env :effect full e))
     (doseq [i lazy] (when-let [node (nth nodes i nil)] (fact env :lazy s node)))
@@ -515,12 +510,16 @@
   "What a model says about a value, with a function of `lesart.model`."
   [env n [x y :as args]]
   (let [kind (when (keyword? (:form x)) (name (:form x)))]
-    (case n
+    (case (if (or kind (= "from-outside" n)) n "made of")
       "from-outside" (let [t (fresh env)] (fact env :source t) t)
       "sink" (when (:node y) (fact env :sink kind (:node y)))
       "clean" (when-let [t (derived env [(:node y)])] (fact env :cleans t kind) t)
       "effect" (fact env :effect (:code env) kind)
       (derived env (map :node args)))))
+
+(def ^:private most-copies
+  "How many functions are copied for the code of one file, see `copy!`."
+  5000)
 
 (defn- call-var
   "The value of calling the var `full` with `args`."
@@ -534,15 +533,16 @@
       ;; `(->Point 1 2)` makes a new one here, not where `->Point` is defined.
       (:fields known) (object! env :mapping (map (fn [f node] [(str "[':" f "']") node]) (:fields known) nodes) nil (:type known))
       (= :record-of-map (:kind known)) (object! env :mapping nil (first nodes) (:type known))
-      (and (:applies known) (< (count (:copies env)) 3) (not (contains? (:copies env) full)))
+      (and (:applies known) (< (count (:copies env)) 3) (not (contains? (:copies env) full))
+           ;; Functions that call each other many times would be copied without end.
+           (< (vswap! (:copied env) inc) most-copies))
       (call! env (copy! env full known (count args)) nodes)
       known (let [{:keys [arities rest]} known n (count args)]
-              (when (= :protocol-method (:kind known)) (when-let [o (first nodes)] (fact env :receiver o full)))
               (call! env (cond (contains? arities n) (str (var-place full) "|" n)
                                (and rest (>= n (long rest))) (str (var-place full) "|&")
                                :else (var-place full))
                      nodes))
-      :else (outside! env full nodes))))
+      :else (outside! (assoc env :arguments (map :form args)) full nodes))))
 
 (defn- invoke
   "The value of calling `f` with `args`, each a place and maybe the form that it is
@@ -619,7 +619,7 @@
   functions of all others return."
   [env full {:keys [tail context path line]} n]
   (let [t (fresh env) all (arities tail) exact (filter (fn [[params]] (and (not (some #{'&} params)) (= n (count params)))) all)
-        env (-> env (assoc :context context :locals {} :self (symbol (name (symbol full))) :code full :form nil :line line) (update :copies (fnil conj #{}) full))]
+        env (-> env (assoc :context context :locals {} :self (symbol (name (symbol full))) :code full :form nil :line line :path path) (update :copies (fnil conj #{}) full))]
     (doseq [arity (or (seq exact) (seq (filter (fn [[params]] (some #{'&} params)) all)) all)]
       (let [g (arity! env full arity)] (fact env :named g) (fact env :new t g)))
     t))
@@ -695,7 +695,9 @@
   [env region]
   (if (= :elsewhere region)
     (update env :regions disj "go")
-    (update env :regions (fnil conj #{}) region)))
+    (cond-> (update env :regions (fnil conj #{}) region)
+      ;; In its own `go` it can wait again.
+      (= "go" region) (dissoc :left-go))))
 
 (def ^:private does
   "Macros that run what is in them, and give what the last form does."
@@ -745,7 +747,7 @@
       "->>" (thread env a (rest args) true)
       ("some->" "some->>") (thread env a (rest args) (= "some->>" n))
       ("cond->" "cond->>") (reduce (fn [node [test step]] (value env test) (either env [node (value (where env test true) (threaded (place node) step (= "cond->>" n)))])) (value env a) (partition 2 (rest args)))
-      "as->" (value (reduce (fn [env step] (assoc-in env [:locals (name b)] (value env step))) (assoc-in env [:locals (name b)] (value env a)) (cons c more)) b)
+      "as->" (reduce (fn [node step] (value (bind env b node) step)) (value env a) (drop 2 args))
       "doto" (let [v (value env a)] (doseq [step (rest args)] (value env (threaded (place v) step false))) v)
       ".." (value env (reduce (fn [x step] (if (seq? step) (list* '. x step) (list '. x step))) args))
       "cond" (loop [env env [[test then :as clause] & more] (partition-all 2 args) found []]
@@ -774,10 +776,10 @@
       ("doseq") (do (body (each env a) (rest args)) nil)
       "dotimes" (do (body (bind env (first a) nil) (rest args)) nil)
       "while" (do (value env a) (body env (rest args)) nil)
-      "with-open" (let [env (bindings env a)] (doseq [[pattern] (partition 2 a)] (when (symbol? pattern) (some->> (get-in env [:locals (name pattern)]) (fact env :closes (:code env)))))
-                       (let [v (body env (rest args)) line (site! env nil)]
-                         (doseq [[pattern] (partition 2 a) :when (symbol? pattern) :let [r (get-in env [:locals (name pattern)])] :when (and v r)] (fact env :leaves line r v))
-                         v))
+      "with-open" (let [env (bindings env a)]
+                    (let [v (body env (rest args)) line (site! env nil)]
+                      (doseq [[pattern] (partition 2 a) :when (symbol? pattern) :let [r (get-in env [:locals (name pattern)])] :when (and v r)] (fact env :leaves line r v))
+                      v))
       ("binding" "with-redefs") (do (doseq [[target init] (partition 2 a)]
                                       (let [v (value env init) full (when (symbol? target) (full-name env target))]
                                         (when (and full v (= "binding" n)) (fact env :assign (var-place full) v))))
@@ -860,6 +862,14 @@
                (into found (filter #(contains? #{:function :multimethod} (:kind (get index %)))) names)))
       found)))
 
+(defn- expanding
+  "What `expand` makes of a form. It runs macros, which can fail for other reasons
+  than a mistake in the form, as when their namespace is not loaded."
+  [expand ns-name form]
+  (try (expand ns-name form)
+       (catch VirtualMachineError e (throw e))
+       (catch Throwable _ nil)))
+
 (defn- macro
   "The value of a form whose head `full` is not a function that is known, `:none`
   if it does not look like a macro."
@@ -872,7 +882,7 @@
       :define (do (when (symbol? (first args)) (fact env :entry (str (:ns context) "/" (name (first args)))))
                   (definition! env "defn" (first args) (cons [] (rest args))))
       :none nil
-      (let [expanded (when (and expand (not (:functions? (get index full)))) (expand (:ns context) form))]
+      (let [expanded (when expand (expanding expand (:ns context) form))]
         (cond
           (and expanded (not= expanded form)) (value env (if (instance? clojure.lang.IObj expanded) (vary-meta expanded #(merge (meta form) %)) expanded))
           (or (= :macro (:kind (get index full))) (nil? (get index full)))
@@ -885,7 +895,7 @@
                 (when v (fact env :assign (var-place (:code env)) v))
                 nil))
             (= :macro (:kind (get index full)))
-            (do (when-not (:quiet env) (fact env :unexpanded (:code env) full))
+            (do (fact env :unexpanded (:code env) full)
                 (doseq [f (from-templates index full)] (call! env (var-place f) []))
                 (if (and (vector? (first args)) (even? (count (first args))) (every? #(or (symbol? %) (map? %) (vector? %)) (take-nth 2 (first args))))
                   (body (guessed env (first args)) (rest args))
@@ -926,7 +936,8 @@
             found (if (and n (or core? (special-symbol? (symbol plain)) (#{"." "new" "try" "catch" "finally" "set!" "var" "quote" "def" "fn*" "let*" "loop*" "reify*" "letfn*" "case*"} plain))) (special env n form) :none)]
         (cond
           (not= :none found) found
-          (and (nil? full) (str/starts-with? plain ".") (not= ".." plain)) (interop env head args)
+          ;; Also `(Statement/.executeQuery statement sql)`.
+          (and (nil? full) (str/starts-with? plain ".") (not= ".." plain)) (interop env (symbol plain) args)
           (and (nil? (namespace head)) (str/ends-with? plain ".") (> (count plain) 1))
           (let [c (subs plain 0 (dec (count plain))) known (get (:index env) (or (some-> (full-name env (symbol c))) (str (get-in env [:context :ns]) "/" c)))]
             (if-let [fields (:fields known)]
@@ -979,12 +990,11 @@
         "defmacro" {full {:kind :macro :runs (called-in-template context tail)}}
         ("def" "defonce") {full (cond (set? (last tail)) {:kind :var :value :set}
                                       (instance? java.util.regex.Pattern (last tail)) {:kind :var :value (last tail)}
-                                      (and (seq? (last tail)) (#{"fn" "fn*"} (head-name (last tail)))) {:kind :var}
                                       :else {:kind :var})}
         "defmulti" {full {:kind :multimethod}}
         ("defprotocol" "defprotocol+") (let [methods (into {} (for [m tail :when (and (seq? m) (symbol? (first m)))] [(name (first m)) (str ns "/" (name (first m)))]))]
                                          (into {full {:kind :protocol :methods methods}} (for [[_ m] methods] [m {:kind :protocol-method}])))
-        ("deftype" "defrecord") (let [fields (when (vector? (first tail)) (mapv name (first tail))) record {:kind :type :fields fields :type full}]
+        ("deftype" "defrecord") (let [fields (when (vector? (first tail)) (mapv name (filter symbol? (first tail)))) record {:kind :type :fields fields :type full}]
                                   (cond-> {full record (str ns "/->" (name target)) record}
                                     (= "defrecord" head) (assoc (str ns "/map->" (name target)) {:kind :record-of-map :type full})))
         "deftest" {full {:kind :function :arities #{0}}}
@@ -997,6 +1007,8 @@
                   "take-while" "drop-while" "iterate" "repeatedly" "trampoline" "apply" "partial" "some-fn" "every-pred" "complement" "memoize"] (repeat #{0}))
          {"update" #{2} "update-in" #{2} "update-vals" #{1} "update-keys" #{1} "swap!" #{1} "vswap!" #{1} "alter" #{1} "send" #{1} "into" #{1} "transduce" #{0 1}
           "comp" (set (range 6)) "juxt" (set (range 6))}))
+
+(defn- message [^Throwable e] (first (str/split-lines (or (ex-message e) (str (class e))))))
 
 (defn- applied
   "Which parameters of functions are called, `{name #{index}}`: by the function
@@ -1019,9 +1031,32 @@
             more (into {} (keep (fn [[n uses]] (when-let [is (seq (keep (fn [[i full j]] (when (or (= :itself full) (calls? full j)) i)) uses))] [n (set is)]))) uses)]
         (if (= more found) found (recur more))))))
 
-(defn- forms-of [{:keys [platform]} path text]
-  (let [slices (slices-of-ns text) all (platforms (reader/extension path) [:clj]) platform (if (some #{platform} all) platform (first all))]
-    (read-slices slices platform {:positions true})))
+(defn- unannotated
+  "`form` without the types that Schema and Malli have in `(s/defn f :- s/Str [x :- s/Int] …)`."
+  [form]
+  (if (and (seq? form) (symbol? (first form)) (namespace (first form)) (#{"defn" "defn-" "defrecord" "defmethod"} (head-name form)))
+    (let [plain (fn [xs] (loop [[x & more :as all] xs found []]
+                           (cond (empty? all) found
+                                 (= :- x) (recur (rest more) found)
+                                 :else (recur more (conj found x)))))
+          parameters (fn [x] (if (and (vector? x) (some #{:-} x)) (with-meta (plain x) (meta x)) x))]
+      (with-meta (apply list (map (fn [x] (if (and (seq? x) (vector? (first x))) (with-meta (apply list (parameters (first x)) (rest x)) (meta x)) (parameters x)))
+                                  (plain form)))
+        (meta form)))
+    form))
+
+(defn- forms-of
+  "The forms of a file as `{:form :context :line :text :defines}`, and in the
+  metadata `:unread`, `[line message]` of what could not be read."
+  [{:keys [platform]} path text]
+  (let [slices (reader/slices text) all (reader/platforms (reader/extension path) [:clj]) platform (if (some #{platform} all) platform (first all))
+        read (for [{:keys [context form line error] :as slice} (reader/read-slices slices platform {:positions true})]
+               (try (let [form (unannotated form)] (assoc slice :form form :defines (defined context form)))
+                    (catch Exception e (assoc slice :form nil :error (or error (message e))))
+                    (catch StackOverflowError _ (assoc slice :form nil :error "Nested too deeply"))))]
+    (with-meta (filterv (comp some? :form) read)
+      {:unread (cond-> (vec (for [{:keys [line error]} read :when error] [line error]))
+                 (meta slices) (conj ((juxt :line :error) (meta slices))))})))
 
 (defn- own-methods
   "The methods that types in `form` have for interfaces of Java."
@@ -1029,28 +1064,44 @@
   (when (and (seq? form) (#{"deftype" "defrecord" "reify" "proxy" "defn" "defn-" "def" "extend-type"} (head-name form)))
     (->> (tree-seq coll? seq form) (filter seq?) (keep #(when (and (symbol? (first %)) (parameters? (second %))) (name (first %)))) set)))
 
-(defn- file-facts [{:keys [names-only] :as opts} index methods model? [path forms]]
+(defn- used
+  "What a form uses of the program, `[code name]`. `code` is the definition around
+  it: some have more than one inside, as in a `let`. Also what is quoted counts,
+  a macro may use it, and what is in the metadata, as in `^{:schema s} f`."
+  [{:keys [index]} {:keys [context form]}]
+  (let [children (fn [x] (concat (when (coll? x) (seq x)) (vals (dissoc (meta x) :line :column :end-line :end-column))))
+        inner (fn [x] (when (and (seq? x) (symbol? (second x)))
+                        (let [full (str (:ns context) "/" (name (second x)))]
+                          (when (and (contains? index full) (contains? (defined context x) full)) full))))
+        ;; A list, since code can be deep.
+        found (volatile! (transient #{}))]
+    (loop [[[code x] & left] (list [(str (:ns context)) form])]
+      (let [code (or (inner x) code)]
+        (when (symbol? x)
+          (when-let [n (resolve-name context x)]
+            (when (and (contains? index n) (not= n code)) (vswap! found conj! [code n]))))
+        (let [left (into left (map #(vector code %)) (when-not (= "declare" (head-name x)) (children x)))]
+          (when (seq left) (recur left)))))
+    (sort (persistent! @found))))
+
+(defn- file-facts [{:keys [names-only] :as opts} {:keys [index several methods] :as program} model? [path forms]]
   (let [names-only? (and names-only (names-only path))
         facts (volatile! (transient []))
-        base {:facts facts :counter (volatile! 0) :file path :path path :index index :java-methods methods
+        base {:facts facts :counter (volatile! 0) :file path :path path :index index :several several :java-methods methods :copied (volatile! 0)
               :library (merge library/functions (:library opts))
               :expand (when-not model? (:expand opts)) :locals {} :regions #{}}]
-    (doseq [{:keys [form context line text]} forms :when (some? form)
-            ;; Also what is quoted may be used, by a macro.
-            :let [code (or (first (keys (defined context form))) (str (:ns context)))]
-            used (into #{} (comp (filter symbol?) (map #(resolve-name context %)) (filter #(contains? index %)) (remove #{code}))
-                       (tree-seq coll? seq form))]
-      (vswap! facts conj! [:uses code used]))
+    (doseq [[line message] (:unread (meta forms))] (vswap! facts conj! [:unread path line message]))
+    (doseq [form forms, [code used] (used program form)] (vswap! facts conj! [:uses code used]))
     (if names-only?
-      (doseq [{:keys [form context line]} forms, [full] (when (some? form) (defined context form))]
+      (doseq [{:keys [line defines]} forms, full (sort (keys defines))]
         (vswap! facts conj! [:defined full path line])
         ;; What nothing uses is no mistake here.
         (vswap! facts conj! [:entry full]))
-      (doseq [{:keys [form context line text]} forms :when (some? form)]
+      (doseq [{:keys [form context line]} forms]
         (try
           (value (assoc base :context context :line line :code (str (:ns context)) :form nil) form)
           (catch StackOverflowError _ (vswap! facts conj! [:unread path line "Nested too deeply"]))
-          (catch Exception e (vswap! facts conj! [:unread path line (str (or (ex-message e) (class e)) ": " (first (str/split-lines text)))])))))
+          (catch Exception e (vswap! facts conj! [:unread path line (message e)])))))
     (doseq [ns-name (distinct (keep (comp :ns :context) forms))]
       ;; For what is in no definition. It has no line.
       (vswap! facts conj! [:defined (str ns-name) path nil])
@@ -1071,11 +1122,13 @@
   [{:keys [models] :as opts} files]
   (let [read (fn [files] (mapv (fn [[path text]] [path (forms-of opts path text)]) (filter #(reader/clojure-file? (first %)) files)))
         own (read files) models (read models)
-        index (fn [read model?] (into {} (for [[path forms] read, {:keys [form context line]} forms :when (seq? form), [n d] (defined context form)]
-                                           [n (cond-> (assoc d :path path :line line) model? (assoc :model true))])))
-        own-index (index own false) model-index (index models true)
-        ;; What the program declares first and defines later.
-        index (merge own-index model-index)
+        definitions (fn [read] (for [[path forms] read, {:keys [line defines]} forms, [n d] defines] [n (assoc d :path path :line line)]))
+        own-index (definitions own)
+        ;; What the program declares first and defines later. Models count more.
+        index (-> {} (into own-index) (into (map (fn [[n d]] [n (assoc d :model true)])) (definitions models)))
         index (reduce (fn [index [n is]] (assoc-in index [n :applies] is)) index (applied index))
-        methods (into #{} (mapcat (fn [[_ forms]] (mapcat (comp own-methods :form) forms))) own)]
-    (into [] cat (concat (map #(file-facts opts index methods false %) own) (map #(file-facts opts index methods true %) models)))))
+        several (into #{} (keep (fn [[n paths]] (when (next paths) n)))
+                      (reduce (fn [found [n {:keys [path]}]] (update found n (fnil conj #{}) path)) {} own-index))
+        methods (into #{} (mapcat (fn [[_ forms]] (mapcat (comp own-methods :form) forms))) own)
+        program {:index index :several several :methods methods}]
+    (into [] cat (concat (map #(file-facts opts program false %) own) (map #(file-facts opts program true %) models)))))

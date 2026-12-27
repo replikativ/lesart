@@ -202,7 +202,7 @@
     (into {} (for [e entities :let [c (code e e) n (str (named e))]]
                [e {:code (named c)
                    ;; What is at the top of a file is in no definition.
-                   :path (or (path c) (second (re-matches #"(.*)#\d+" n)))
+                   :path (or (path e) (path c) (second (re-matches #"(.*)#\d+" n)))
                    :line (line e)}]))))
 
 (defn- result-names
@@ -334,6 +334,14 @@
   [q db]
   (boolean (seq (q '[:find ?e :where [?e :light true]] db))))
 
+(defn unread
+  "What could not be read or followed, as maps with the :path, :line and :message.
+  What is there is in no answer, so say so to those who get one."
+  [q db]
+  (->> (q '[:find ?path ?line ?message :where [?e :unread/path ?path] [?e :unread/line ?line] [?e :unread/message ?message]] db)
+       sort
+       (mapv #(zipmap [:path :line :message] %))))
+
 (defn- triples
   "What is added in `transaction`, once each, and the last value of what has only one."
   [transaction]
@@ -378,23 +386,28 @@
   those that follow values from outside with the way, see `paths`. `parameters`
   has those of a check by its name. A check with parameters that are not there is left out."
   [q db checks & [parameters]]
-  (for [steps [(delay (steps-of q db))]
-        [n {:keys [in] :as check}] (sort-by key checks)
-        :let [given (get parameters n)]
-        :when (every? #(contains? given %) in)
-        finding (if (:kind check) (paths q db check steps) (done q db check given))]
-    (assoc finding :check n)))
+  ;; All now, as the function that a query may call can be bound around this.
+  (vec (for [steps [(delay (steps-of q db))]
+             [n {:keys [in] :as check}] (sort-by key checks)
+             :let [given (get parameters n)]
+             :when (every? #(contains? given %) in)
+             finding (if (:kind check) (paths q db check steps) (done q db check given))]
+         (assoc finding :check n))))
 
 (defn added
-  "Those of the findings `after` a change that were not there `before` it. The lines
-  do not count, since any edit moves them."
+  "Those of the findings `after` a change that were not there `before` it. Lines do
+  not count, since any edit moves them, nor files where there is a name: a namespace
+  can move. A finding is also new if one of those in its :then is."
   [before after]
-  (let [same #(-> (dissoc % :line :at :way :then) (update :from dissoc :line))]
-    (loop [left (frequencies (map same before)) [finding & more :as after] after new []]
-      (cond
-        (empty? after) new
-        (pos? (get left (same finding) 0)) (recur (update left (same finding) dec) more new)
-        :else (recur left more (conj new finding))))))
+  (let [place #(if (:code %) (dissoc % :line :path) (dissoc % :line))
+        each (fn [finding]
+               (let [same (-> (dissoc finding :at :way :then :path :line :code) (update :from (fn [from] (when from (place from)))))]
+                 (for [at (cons finding (:then finding))] (merge same (place (select-keys at [:code :path :line]))))))]
+    (loop [left (frequencies (mapcat each before)) [finding & more :as after] after new []]
+      (if (empty? after)
+        new
+        (let [[left new?] (reduce (fn [[left new?] one] (if (pos? (get left one 0)) [(update left one dec) new?] [left true])) [left false] (each finding))]
+          (recur left more (cond-> new new? (conj finding))))))))
 
 (defn failures
   "Whether checks do what their examples say, `[]` if all do: a check has to
@@ -408,6 +421,29 @@
          {:check n :wanted (if wanted? :a-report :none) :example example :found (vec found)})))
 
 (defn- wrong [text data] (throw (ex-info text data)))
+
+(defn- one-form [text]
+  (with-open [in (java.io.PushbackReader. (java.io.StringReader. text))]
+    (let [form (edn/read {:eof {}} in)]
+      (when-not (= ::end (edn/read {:eof ::end} in)) (wrong "There is more after the map" {}))
+      form)))
+
+(defn- library-entry?
+  "Whether this is what `lesart.clojure.library` has for a function."
+  [x]
+  (and (map? x) (every? #{:danger :cleans :effect :lazy :parks} (keys x))
+       (every? (fn [[k v]]
+                 (case k
+                   :danger (and (sequential? v)
+                                (every? (fn [d] (and (vector? d) (<= 2 (count d) 3)
+                                                     (let [[kind argument how] d]
+                                                       (and (or (keyword? kind) (string? kind)) (or (nat-int? argument) (#{:all :shell} argument)) (contains? #{nil :first :each :inside} how)))))
+                                        v))
+                   :cleans (or (keyword? v) (string? v))
+                   :effect (and (sequential? v) (every? #{:output :io :state :blocks} v))
+                   :lazy (and (sequential? v) (every? nat-int? v))
+                   :parks (boolean? v)))
+               x)))
 
 (defn project
   "What a project says about its checks, from the text of a file in EDN. All is optional:
@@ -425,10 +461,20 @@
   of those whose code you would run, or bind
   `datahike.query.resolve/*symbol-resolver*` to `safe-symbol-resolver`."
   [text & [others]]
-  (let [{own :checks :keys [without parameters library outside platform] :as given} (edn/read-string (if (str/blank? text) "{}" text))]
+  (let [{own :checks :keys [without parameters library outside platform] :as given} (one-form text)]
     (when-not (map? given) (wrong "Checks are a map" {:given given}))
     (when-let [unknown (seq (remove #{:checks :without :parameters :library :outside :platform} (keys given)))]
       (wrong (str "Not known: " (str/join ", " unknown)) {:unknown (vec unknown)}))
+    (doseq [[k right? what] [[:checks #(and (map? %) (every? keyword? (keys %)) (every? map? (vals %))) "a map of names and checks"]
+                             [:without #(and (coll? %) (every? keyword? %)) "a set of names of checks"]
+                             [:parameters #(and (map? %) (every? map? (vals %))) "a map of names of checks and their parameters"]
+                             [:outside #(and (coll? %) (not (map? %)) (every? keyword? %)) "a set of keywords"]
+                             [:platform #{:clj :cljs :cljd :bb} "one of :clj, :cljs, :cljd and :bb"]
+                             [:library #(and (map? %) (every? string? (keys %)) (every? library-entry? (vals %)))
+                              "a map of names, as \"my.db/run\", and what they do, see lesart.clojure.library"]]
+            :let [value (get given k)]
+            :when (and (some? value) (not (right? value)))]
+      (wrong (str k " is " what) {:key k}))
     (doseq [[n {:keys [about query in reports passes] :as check}] own]
       (when-not (and (string? about) (vector? query) (= :find (first query)))
         (wrong (str "The check " n " needs :about, a text, and :query, a vector with :find") {:check n}))

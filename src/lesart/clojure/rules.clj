@@ -9,7 +9,7 @@
   (into {:name {:db/unique :db.unique/identity}
          :region {:db/cardinality :db.cardinality/many}
          :effect {:db/cardinality :db.cardinality/many}}
-        (for [a [:content :new :assign :derives :guards :cleans :over :without :calls :may-call :in :label :returns :names :type :method/of :method/function :method-call/site :method-call/on :closes :receiver :unexpanded :taints
+        (for [a [:content :new :assign :derives :guards :cleans :over :without :calls :may-call :in :label :returns :names :type :method/of :method/function :method-call/site :method-call/on :unexpanded :taints
                  :load/base :load/field :store/base :store/field :store/node :slot/of :slot/field :slot/node :within :writes :lazy :danger/kind :danger/site :danger/node :leaves/resource :leaves/node :leaves/site
                  :site/target :code/calls :holds :from :uses :finding/code :finding/site :finding/kind
                  :arg/site :arg/node :param/of :param/node :rest/of :rest/node :sink/kind :sink/node]]
@@ -223,13 +223,16 @@
 
   `q` is the function for queries. `bounded` is one that takes a number before the
   query and gives nil if there is more to work out than that; without it nothing
-  keeps large programs from taking all memory."
+  keeps large programs from taking all memory. If the light rules find too much as
+  well, this throws with `:type` `::too-much`."
   [{:keys [q bounded]} db]
   (let [made (volatile! 0)
         row (fn [& avs] (let [e (str "row" (vswap! made inc))] (map (fn [[a v]] [:db/add e a v]) (partition 2 avs))))
         query '[:find ?k ?a ?b ?c :in $ % :where (result ?k ?a ?b ?c)]
         exact (if bounded (bounded most query db (into rules results)) (q query db (into rules results)))
-        found (or exact (q query db (into light results)))
+        found (or exact
+                  (if bounded (bounded (* 4 (long most)) query db (into light results)) (q query db (into light results)))
+                  (throw (ex-info "This program is too much to follow" {:type ::too-much})))
         targets (frequencies (keep (fn [[kind site]] (when (= :target kind) site)) found))]
     (into (cond-> (vec (for [[site n] targets :when (< sure n)] [:db/add site :site/unsure true]))
             (not exact) (conj [:db/add "light" :light true]))
@@ -253,7 +256,7 @@
          id (fn [name] (or (@ids name) (let [n (vswap! made inc)] (vswap! ids assoc name n) (add n :name name) n)))
          row (fn [& avs] (let [e (vswap! made inc)] (doseq [[a v] (partition 2 avs)] (add e a v))))
          kind-name #(str "~" (name %))
-         kinds (into (sorted-set) (concat (when (some #(= :source (first %)) facts) kinds) (keep (fn [[op a b]] (case op (:sink :danger) (name a) :clean-of (when (not= "*" b) b) nil)) facts)))
+         kinds (into (sorted-set) (concat (when (some #(= :source (first %)) facts) kinds) (keep (fn [[op a b]] (case op (:sink :danger) (name a) nil)) facts)))
          methods (into #{} (keep (fn [[op a]] (when (= :method op) a))) facts)
          typed (into #{} (keep (fn [[op a]] (when (= :type op) a))) facts)
          tables (into #{} (keep (fn [[op a]] (when (= :table op) a))) facts)
@@ -268,7 +271,7 @@
          :writes (do (add (id a) op (id b)) (add (id b) :written true))
          :without (do (add (id a) op (id b)) (add (id b) :replaced true))
          :type (do (add (id a) :type (id b)) (when (methods b) (add (id a) :matters true)))
-         (:new :assign :derives :guards :over :may-call :in :within :lazy :uses :closes :receiver :names :unexpanded) (add (id a) op (id b))
+         (:new :assign :derives :guards :over :may-call :in :within :lazy :uses :names :unexpanded) (add (id a) op (id b))
          :call (add (id a) :calls (id b))
          :return (add (id a) :returns (id b))
          :function (do (add (id a) :function true) (add (id a) :matters true) (add (id a) :label (id b)))
@@ -298,10 +301,11 @@
          (:realized :private :entry :walks :whole) (add (id a) op true)
          :sink (row :sink/kind (id (kind-name a)) :sink/node (id b))
          :region (add (id a) :region b)
-         :line (add (id a) :line b)
+         (:line :path) (add (id a) op b)
          :named (add (id a) :named true)
          :effect (add (id a) :effect (name b))
          :defined (do (add (id a) :path b) (when c (add (id a) :line c))
                       (when (models (first (str/split a #"/" 2))) (add (id a) :model true)))
-         (:unread :model-of :table :request) nil))
+         :unread (row :unread/path a :unread/line (or b 1) :unread/message c)
+         (:model-of :table :request) nil))
      (persistent! @out))))

@@ -166,11 +166,90 @@
 (defn deep [m] (slurp (:file m)))
 (defn other [{:keys [params]}] (deep {:file (:name params)}))"]]
         db (fn [bounded] (checks/database (assoc api :bounded bounded) {} files))
-        [exact light] (map db [(fn [_ & more] (apply d/q more)) (constantly nil)])
+        [exact light] (map db [(fn [_ & more] (apply d/q more)) (fn [limit & more] (when (< 30000000 limit) (apply d/q more)))])
         findings (fn [db] (map :code (checks/run d/q db (select-keys checks/checks [:path-from-outside]))))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"too much" (db (constantly nil))))
     (is (= [false true] (map #(checks/light? d/q %) [exact light])))
     (is (= [["shop/-main"] ["shop/-main"]]
            (map #(map :code (checks/ask d/q % (:callers checks/questions) {:name "shop/start"})) [exact light])))
     (is (= [["shop/start" "shop/-main"] ["shop/start" "shop/-main"]]
            (map #(map :code (checks/ask d/q % (:callers checks/questions) {:name "shop/table"})) [exact light])) "one of them the function in the map")
     (is (= [["shop/page" "shop/deep"] ["shop/page"]] (map findings [exact light])))))
+
+(defn- report [& texts]
+  (map (juxt :check :code :path :line)
+       (checks/run d/q (checks/database api {} (map-indexed (fn [i t] (if (vector? t) t [(str "f" i ".clj") t])) texts)) checks/checks)))
+
+(def ^:private bad "(ns b (:require [next.jdbc :as jdbc])) (defn show [db {:keys [params]}] (jdbc/execute! db [(str \"x\" (:id params))]))")
+
+(deftest one-file-does-not-stop-the-others
+  (doseq [text ["(ns c (:refer-clojure :exclude map))" "(ns c (:refer-clojure :only 5 :rename 5))" "(ns c (:refer-clojure :exclude [[a]]))"
+                "(ns c) (lesart.model/sink x y) (lesart.model/effect x)" "(ns c) (let [{:keys x} 1])" "(ns c) (let a 1)"
+                "(ns c (:require [schema.core :as s])) (s/defrecord Foo [a :- [s/Int] b :- s/Str])"
+                (str "(ns c) " (apply str (repeat 1000 "(do ")) (apply str (repeat 1000 ")")))
+                (str "(ns c) " (apply str (repeat 12 "`")) "(a b c d e f)")]]
+    (is (= [[:sql-from-outside "b/show" "f1.clj" 1]] (filter (comp #{:sql-from-outside} first) (report text bad))) text)))
+
+(deftest what-is-not-read-is-said
+  (let [unread (fn [text & [opts]] (map (juxt :path :line) (checks/unread d/q (checks/database api (or opts {}) [["a.clj" text]]))))]
+    (is (= [["a.clj" 3]] (unread "(ns a)\n(defn f [] 1)\n)\n(defn g [] 2)")))
+    (is (= [["a.clj" 2]] (unread "(ns a)\n(defn f [] #foo.Bar{})\n(defn g [] 2)")))
+    (is (= [["a.clj" 2]] (unread "(ns a)\n(let a 1)")))
+    (is (= [] (unread "(ns a)\n(defn f [] 1)")))
+    (testing "nothing is lost if a macro cannot be expanded"
+      (is (= [] (unread "(ns a) (defmacro m [x] x) (defn f [] (m 1))" {:expand (fn [_ _] (throw (AssertionError. "not loaded")))}))))))
+
+(deftest a-place-is-in-its-own-file
+  (is (= [[:sql-from-outside "b/show" "src/b.clj" 1]]
+         (report ["src/b.clj" bad] ["src/b.cljs" "(ns b)\n(defn show [x] x)"]))))
+
+(deftest a-go-block-in-a-function-in-a-go-block
+  (is (= [] (report "(ns a (:require [clojure.core.async :as async])) (defn all [cs] (async/go (mapv (fn [c] (async/go (async/<! c))) cs)))"
+                    "(ns b (:require [clojure.core.async :as async])) (defn h [f c] (async/go (f (async/<! c)))) (defn k [c] (async/go (h inc c)))"))))
+
+(deftest ways-to-write-the-same
+  (doseq [body ["(as-> params {:keys [id] :as m} (assoc m :x id) (jdbc/execute! db [(str (:x m))]))"
+                "(let [s (.createStatement db)] (java.sql.Statement/.executeQuery s (:q params)))"
+                "(apply sh \"sh\" \"-c\" (:q params) [])" "(apply sh [\"sh\" \"-c\" (:q params)])"]]
+    (is (= 1 (count (report (str "(ns a (:require [next.jdbc :as jdbc] [clojure.java.shell :refer [sh]])) (defn show [db {:keys [params]}] " body ")")))) body))
+  (testing "with types"
+    (is (= [:sql-from-outside]
+           (map first (report "(ns a (:require [next.jdbc :as jdbc] [schema.core :as s])) (s/defn show :- s/Str \"Shows.\" [db :- s/Any {:keys [params]} :- s/Any] (jdbc/execute! db [(str (:id params))]))"))))))
+
+(deftest pages
+  (let [page (fn [space body] (map first (report (str "(ns a (:require [" space " :as h])) (defn show [{:keys [params]}] {:body " body "})"))))]
+    (is (= [:html-from-outside] (page "hiccup.core" "(h/html [:body [:b (:q params)]])")))
+    (is (= [] (page "hiccup.core" "(h/html [:body [:b (h/h (:q params))]])")))
+    (is (= [] (page "hiccup2.core" "(str (h/html [:body [:b (:q params)]]))")))))
+
+(deftest who-uses-what
+  (is (= [] (report "(ns a) (def ^:private sch {:a 1}) (defn ^{:schema sch} f [x] x)")) "in metadata")
+  (is (= [[:unused-private "a/b" "f0.clj" 1]] (report "(ns a) (declare c b) (defn- b [] 1) (defn c [] 1)")) "to declare is not to use")
+  (is (= ["a.core/two"]
+         (map :code (checks/run d/q (checks/database api {} [["w.clj" "(ns a.web) (defn page [] 1)"]
+                                                             ["c.clj" "(ns a.core (:require [a.web :as w])) (let [x 1] (defn one [] 1) (defn two [] (w/page)))"]])
+                                (select-keys checks/checks [:forbidden-dependency]) {:forbidden-dependency {:layers [["a.core" "a.web"]]}})))))
+
+(deftest functions-that-call-each-other-many-times
+  (let [calls (fn [n] (apply str (repeat 80 (str "(f" n " g)"))))
+        text (str "(ns a) (defn f0 [g] (g)) " (apply str (for [i (range 1 5)] (str "(defn f" i " [g] (g) " (calls (dec i)) ")"))))]
+    (is (vector? (checks/run d/q (checks/database api {} [["a.clj" text]]) checks/checks)))))
+
+(deftest what-a-change-adds
+  (let [run (fn [path text] (checks/run d/q (checks/database api {} [[path text]]) checks/checks))
+        text (fn [drop-it] (str "(ns w (:require [clojure.java.io :as io])) (defn drop-it [q] " drop-it ") (defn store [{:keys [params]}] (let [p (:p params)] (drop-it p) (slurp p)))"))
+        before (run "src/w.clj" (text "q"))]
+    (is (= 1 (count before)))
+    (is (= [] (checks/added before (run "src/w.cljc" (str "\n\n" (text "q"))))) "a file that moved, and lines")
+    (is (= 1 (count (checks/added before (run "src/w.clj" (text "(io/delete-file q)"))))) "the same place leads to more harm")
+    (is (= [] (checks/added (run "src/w.clj" (text "(io/delete-file q)")) before)))))
+
+(deftest a-project-with-mistakes
+  (doseq [text ["{:library 1}" "{:library {:a {}}}" "{:library {\"a/b\" {:danger 1}}}" "{:library {\"a/b\" {:dangers []}}}" "{:outside \"params\"}" "{:platform :jvm}"
+                "{:parameters {:forbidden-dependency 1}}" "{:without 1}" "{:checks [1]}" "{} {:checks 5}" "[]"]]
+    (is (thrown? clojure.lang.ExceptionInfo (checks/project text)) text))
+  (is (= checks/checks (:checks (checks/project "; nothing yet")) (:checks (checks/project ""))))
+  (is (= {:library {"a/b" {:danger [["sql" 1]] :effect [:io]}} :outside #{:q}} (:options (checks/project "{:library {\"a/b\" {:danger [[\"sql\" 1]] :effect [:io]}} :outside #{:q}}")))))
+
+(deftest a-check-runs-at-once
+  (is (vector? (checks/run d/q (checks/database api {} [["a.clj" "(ns a)"]]) checks/checks))))

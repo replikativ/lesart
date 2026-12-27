@@ -46,6 +46,15 @@
 
 (declare form-end)
 
+(def ^:private ^:dynamic *syntax-quotes*
+  "In how many syntax quotes a form is. What the reader makes of them grows with
+  each by several times."
+  0)
+
+(defn- syntax-quoted-end ^long [^String s ^long quote-at]
+  (when (= 3 *syntax-quotes*) (fail! "Too many syntax quotes in each other" quote-at))
+  (binding [*syntax-quotes* (inc (long *syntax-quotes*))] (form-end s (inc quote-at))))
+
 (defn- next-start
   "Where the next form, closing bracket or the end is: after whitespace,
   comments and discarded forms."
@@ -84,7 +93,8 @@
       (\) \] \}) (fail! "Unmatched closing bracket" i)
       \" (string-end s i)
       \\ (token-end s (min limit (+ i 2)))
-      (\' \` \@) (form-end s (inc i))
+      (\' \@) (form-end s (inc i))
+      \` (syntax-quoted-end s i)
       \~ (form-end s (if (= \@ (at (inc i))) (+ i 2) (inc i)))
       \^ (two-forms (inc i))
       \# (case (at (inc i))
@@ -108,7 +118,7 @@
 (defn slices
   "The top-level forms of `text` as `{:text :line}`, exactly as written, without
   the comments between them. Where the brackets do not match, the forms before
-  come with an `:error` in the metadata of the result."
+  come with an `:error` in the metadata of the result, and the `:line` of it."
   [text]
   (let [^String s (normalize text)
         limit (.length s)]
@@ -117,18 +127,18 @@
             (try
               (let [start (next-start s from)]
                 [start (when (< start limit) (form-end s start))])
-              (catch clojure.lang.ExceptionInfo e [nil nil (ex-message e)])
-              (catch StackOverflowError _ [nil nil "Nested too deeply"]))]
+              (catch clojure.lang.ExceptionInfo e [(:position (ex-data e)) nil (ex-message e)])
+              (catch StackOverflowError _ [from nil "Nested too deeply"]))
+            lines (fn [^long from ^long to]
+                    (loop [i from n 0]
+                      (if (< i to)
+                        (recur (inc i) (if (= \newline (.charAt s i)) (inc n) n))
+                        n)))]
         (cond
-          error (with-meta found {:error error})
+          error (with-meta found {:error error :line (+ line (long (lines from (min limit (long start)))))})
           (nil? end) found
           :else
-          (let [lines (fn [^long from ^long to]
-                        (loop [i from n 0]
-                          (if (< i to)
-                            (recur (inc i) (if (= \newline (.charAt s i)) (inc n) n))
-                            n)))
-                line (+ line (long (lines from start)))]
+          (let [line (+ line (long (lines from start)))]
             (recur (long end) (+ line (long (lines start end)))
                    (conj found {:text (subs s start end) :line line}))))))))
 
@@ -140,7 +150,7 @@
   syntax quote come out of the reader in this one."
   (create-ns 'lesart.clojure.unqualified))
 
-(def ^:private unqualified-name (name (ns-name unqualified)))
+(def ^:no-doc unqualified-name (name (ns-name unqualified)))
 
 (defn read-form
   "Read the first form in `text` for `platform` without evaluating anything, or
@@ -229,8 +239,11 @@
     ("use" "use-macros") (reduce #(add-spec %1 %2 {:use? true}) context specs)
     "import" (reduce add-import context specs)
     "refer-clojure"
-    (let [{:keys [exclude only rename]} (as-map specs)]
-      (cond-> (update context :excluded into (map name) (concat exclude (keys rename)))
+    (let [{:keys [exclude only rename]} (as-map specs)
+          names #(when (sequential? %) (filter symbol? %))
+          exclude (names exclude) only (when (sequential? only) (names only))
+          rename (when (map? rename) (filter #(every? symbol? %) rename))]
+      (cond-> (update context :excluded into (map name) (concat exclude (map first rename)))
         only (assoc :only (into #{} (map name) only))
         rename (update :refers into (map (fn [[original local]]
                                            [(name local) (str "clojure.core/" original)]))
@@ -261,7 +274,7 @@
 ;; ---------------------------------------------------------------------------
 ;; Definitions
 
-(defn- head-name [form]
+(defn ^:no-doc head-name [form]
   (when (and (seq? form) (symbol? (first form))) (name (first form))))
 
 (defn- defining? [head]
@@ -313,7 +326,7 @@
     (when (and package (or (= ns package) (contains? requires package)))
       (str package "/" n))))
 
-(defn- resolve-name
+(defn ^:no-doc resolve-name
   "The `namespace/name` that `symbol` refers to, or nil for names that are
   unknown or (as in Java interop) not Clojure's."
   [{:keys [ns aliases refers refer-all excluded only own] :as context} symbol]
@@ -352,10 +365,10 @@
      clojure.core/apply clojure.core/vector clojure.core/hash-map clojure.core/hash-set
      clojure.core/with-meta})
 
-(def ^:private let-like
+(def ^:no-doc let-like
   #"(let|loop|for|for-all|doseq|dotimes|with-open|(if|when)-(let|some)|with-local-vars|.*-(let|loop|for|doseq))\*?|plet|dofor")
 
-(defn- parameters? [form]
+(defn ^:no-doc parameters? [form]
   (and (vector? form) (every? #(or (symbol? %) (map? %) (vector? %) (= :as %)) form)))
 
 (defn- references
@@ -400,7 +413,7 @@
                        (fn [locals [k v]]
                          (cond
                            (and (keyword? k) (#{"keys" "syms" "strs"} (name k)))
-                           (into locals (map name) (filter ident? v))
+                           (into locals (map name) (when (vector? v) (filter ident? v)))
                            (= :as k) (bind locals v)
                            (keyword? k) locals
                            :else (bind locals k)))
@@ -410,7 +423,7 @@
                 (= :or k) (when (map? v) (walk-all bound (vals v)))
                 (and (keyword? k) (= "keys" (name k)))
                 (do (walk-map (constantly nil) {k v})
-                    (run! keyword! (filter keyword? v)))
+                    (when (vector? v) (run! keyword! (filter keyword? v))))
                 (keyword? k) nil
                 :else (walk locals v)))
             bound)
@@ -518,7 +531,7 @@
 ;; ---------------------------------------------------------------------------
 ;; A file
 
-(def ^:private platforms
+(def ^:no-doc platforms
   {"clj" [:clj] "cljs" [:cljs] "cljc" [:clj :cljs] "cljd" [:cljd] "bb" [:bb]})
 
 (def extensions "Of the files with Clojure code. EDN files hold data."
@@ -532,7 +545,7 @@
   [path]
   (contains? extensions (extension path)))
 
-(defn- read-slices
+(defn ^:no-doc read-slices
   "`slices` with the `:form` and `:context` of each for one platform."
   [slices platform & [options]]
   (loop [context no-context [{:keys [text] :as slice} & more] slices found []]
@@ -545,7 +558,9 @@
       (let [result (try {:form (read-form text platform (:aliases context) options)}
                         (catch Exception e {:error (or (ex-message e) (str (class e)))})
                         (catch StackOverflowError _ {:error "Nested too deeply"}))
-            context (enter context (:form result))]
+            ;; Something that is no Clojure, like `(:refer-clojure :exclude map)`.
+            [context result] (try [(enter context (:form result)) result]
+                                  (catch Exception e [context (assoc result :error (or (ex-message e) (str (class e))))]))]
         (recur context more (conj found (merge slice result {:context context})))))))
 
 (defn- describe [{:keys [form context]}]
@@ -580,15 +595,16 @@
                      (fn [& versions]
                        (merge (select-keys (first versions) [:text :line])
                               (combine (map #(try (describe %)
-                                                  (catch StackOverflowError _ {}))
+                                                  (catch Exception e {:error (or (ex-message e) (str (class e)))})
+                                                  (catch StackOverflowError _ {:error "Nested too deeply"}))
                                             ;; A form may exist on one platform only.
                                             (or (seq (filter #(some? (:form %)) versions))
                                                 (take 1 versions))))))
                      per-platform)
         error (or (:error (meta slices))
                   (some (fn [{:keys [error line]}] (when error (str error " (line " line ")")))
-                        (apply concat per-platform)))]
-    (cond-> {:ns (some :ns forms) :forms forms}
+                        (concat (apply concat per-platform) forms)))]
+    (cond-> {:ns (some :ns forms) :forms (mapv #(dissoc % :error) forms)}
       error (assoc :error error))))
 
 (defn file

@@ -28,7 +28,8 @@ add yourself:
 270 files with 97,000 lines half a minute. After that a question takes milliseconds.
 
 In some programs each value can get anywhere, like in an interpreter that calls any function
-with any arguments. Such a one can take all memory. This keeps it from that:
+with any arguments. Such a one can take all memory. A limit on the work keeps nearly all of
+them from that:
 
 ```clojure
 (require '[datahike.query.resource :as resource])
@@ -42,6 +43,33 @@ with any arguments. Such a one can take all memory. This keeps it from that:
 A program that is too much for the exact rules is then read with lighter ones, and
 `(checks/light? d/q db)` says so. They find who calls whom about as well, but do not follow
 text that goes from one function to another in a map.
+
+`(checks/unread d/q shop)` has the places that could not be read, like a file with a
+bracket too much. No answer knows what is there.
+
+Options go into the map before the files:
+
+| option | says |
+|---|---|
+| `:expand` | what a macro turns into, see [Macros](#macros) |
+| `:library`, `:outside`, `:platform` | the same as in the file of a project, see [below](#checks-of-your-own) |
+| `:names-only` | a function of a path: read only which names this file defines and uses. For tests, which can be half of the code |
+| `:models` | more files, whose definitions count instead of those of a library |
+
+In a model, `(lesart.model/from-outside)` is a value that somebody sent,
+`(lesart.model/sink :sql x)` says that `x` must not be one, `(lesart.model/clean :sql x)`
+is `x` after it was made harmless, and `(lesart.model/effect :io)` is what the function does.
+
+For large programs `api` can have `:load` as well. It gets all `[entity attribute value]` at
+once and gives a database with them, which takes less time than a transaction:
+
+```clojure
+(require '[datahike.datom :as datom])
+
+{:load (fn [triples]
+         (db/init-db (map (fn [[e a v]] (datom/datom e a v)) triples)
+                     rules/schema {:schema-flexibility :read :keep-history? false}))}
+```
 
 ## Checks
 
@@ -89,7 +117,7 @@ Those that need parameters run when they get them:
              :never-reached {:namespaces "shop"}})
 ```
 
-To see only what a change adds, run them on both versions. Lines may move:
+To see only what a change adds, run them on both versions. Lines may move, and so may files:
 
 ```clojure
 (checks/added (checks/run d/q before checks/checks) (checks/run d/q after checks/checks))
@@ -131,8 +159,19 @@ A project knows rules that no general tool does: "the time is an argument", "onl
  :library    {"legacy.db/run" {:danger [["sql" 1]]}      ; its second argument is SQL
               "legacy.db/quote" {:cleans "sql"}}
  :parameters {:forbidden-dependency {:layers [["shop.core" "shop.web"]]}}
+ :outside    #{:params :body}       ; what somebody sent, if this is no Ring request
+ :platform   :cljs                  ; what to read of .cljc files
  :without    [:misspelled-key]}
 ```
+
+An entry of `:library` can have
+
+| key | says |
+|---|---|
+| `:danger` | `[[kind argument how] …]`: what must not come from outside. The argument is its number, or `:all`. `how` is `:first` for the first element of a vector there, `:each` for any, and `:inside` for what is anywhere in it |
+| `:cleans` | the kind of harm that the result can no longer do, or `:all` |
+| `:effect` | `[:io :blocks]`: what it does besides giving a value, `:output`, `:io`, `:state` or `:blocks` |
+| `:lazy` | `[0]`: the arguments that its result reads later |
 
 ```clojure
 (let [{:keys [own checks parameters options]} (checks/project (slurp "checks.edn"))
@@ -154,7 +193,8 @@ How to write one, whether you are a person or an agent:
 
 A query can call any function on the classpath, so run only the checks of projects
 whose code you would run, too, or bind `datahike.query.resolve/*symbol-resolver*` to
-`safe-symbol-resolver` (and register `lesart.clojure.checks/nearly?`).
+`safe-symbol-resolver` around `run`, `ask` and `failures` (and register
+`lesart.clojure.checks/nearly?`).
 
 [Geschichte](https://github.com/replikativ/geschichte) does all of this for a
 repository, from the command line and from a REPL: `ges code check` runs the checks,
@@ -227,7 +267,7 @@ compared. No macros were expanded:
 
 | | calls that ran and were found | found calls of functions that ran which did run |
 |---|---|---|
-| Geschichte, 25,000 lines | 99.2% | 91.8% |
+| Geschichte, 25,000 lines | 98.9% | 91.3% |
 | Spindel, 28,000 lines | 89.9% | 84.0% |
 
 The rules were written with Geschichte at hand, so its numbers flatter. Spindel is a
