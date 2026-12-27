@@ -20,6 +20,9 @@ inside the JVM.
 It also reads [documents](doc/documents.md): Markdown, Word, Excel, PowerPoint,
 LibreOffice and PDF. Their sections, cells and links are found in the same way.
 
+For [Clojure](doc/clojure.md) it follows values as well: which functions a call can run,
+where a value ends up, and whether text from a request gets where it does harm.
+
 > **Experimental.** The API and the names it returns may still change between
 > releases.
 
@@ -30,8 +33,10 @@ LibreOffice and PDF. Their sections, cells and links are found in the same way.
   says so in another file. Measured against the compilers of each language.
 - 📄 **[Documents, too](doc/documents.md)** — which formulas use this cell, which
   notes link here, and which part of the documentation names this function.
-- 📦 **One dependency** — a jar of about 600 KB with all parsers, on any platform
-  with a JVM. Only Markdown and PDF need libraries that you add.
+- 🧵 **[Where a value goes, in Clojure](doc/clojure.md)** — through functions, maps and
+  atoms, with 16 checks and a place for your own: a query and two examples.
+- 📦 **Small** — a jar of about 600 KB with all parsers, on any platform with a JVM.
+  Markdown, PDF and the rules need libraries that you add.
 - 🧩 **[File by file](doc/readers.md)** — each file is read on its own and gives
   plain data. Keep it, and read only what changes.
 - 🌳 **[The syntax, too](doc/interpreter.md)** — the parsed tree as nested maps.
@@ -202,6 +207,10 @@ src/lesart/
   markdown/         the syntax of Markdown, with its places in the source
   python/flow.clj   what moves where in Python, as facts
   flow.clj          rules for Datahike: which code calls which
+  clojure.clj       Clojure: definitions and references
+  clojure/flow.clj  … what moves where, as facts, with library.clj for what
+                    functions of libraries do
+  clojure/rules.clj … rules for Datahike, and checks.clj with checks and questions
   names.clj         scopes and types, for all languages but Python
   alias.clj         names that stand for others, followed across files
   tree_sitter.clj   text becomes a syntax tree
@@ -217,6 +226,7 @@ dev/demo/           the interpreter
 - [Readers: names, forms, and keeping an index](doc/readers.md)
 - [Documents: Markdown, Office files and PDFs](doc/documents.md)
 - [Accuracy: what it finds and what it misses](doc/accuracy.md)
+- [Clojure: what calls what, and where a value goes](doc/clojure.md) (experimental)
 - [Which code calls which, for Python](doc/flow.md) (experimental)
 - [Where text from outside gets, for Python](doc/taint.md) (experimental)
 - [Writing an interpreter](doc/interpreter.md)
