@@ -27,6 +27,22 @@ add yourself:
 `database` does all the work once: 80 files with 25,000 lines take about ten seconds,
 270 files with 97,000 lines half a minute. After that a question takes milliseconds.
 
+In some programs each value can get anywhere, like in an interpreter that calls any function
+with any arguments. Such a one can take all memory. This keeps it from that:
+
+```clojure
+(require '[datahike.query.resource :as resource])
+
+(def bounded-api
+  (assoc api :bounded (fn [limit & query]
+                        (try (binding [resource/*max-intermediate-slots* limit] (apply d/q query))
+                             (catch Exception e (when-not (resource/limit-exceeded? e) (throw e)))))))
+```
+
+A program that is too much for the exact rules is then read with lighter ones, and
+`(checks/light? d/q db)` says so. They find who calls whom about as well, but do not follow
+text that goes from one function to another in a map.
+
 ## Checks
 
 ```clojure
@@ -42,6 +58,9 @@ A finding that follows a value says where it was taken from outside and all plac
 came through. Read `:way` before you change something: if one step is wrong, so is the
 finding. The shorter the way, the surer it is, and findings with short ways come
 first. `:then` has the places that are only reached through this one.
+
+A finding about what a call does, like `:effect-in-swap`, says `:at` which place it does
+that, with the calls on the `:way`. If there are many such places, it has the nearest.
 
 | check | reports |
 |---|---|
@@ -154,6 +173,7 @@ since the branch `main`.
 | `[?site :names ?library]` | calls this function of a library. Its `:name` is `"clojure.core/slurp"`, `"java.io.File/new"`, or `".close"` for a method |
 | `[?library :effect "io"]` | what that does: `"io"`, `"output"`, `"state"`, `"blocks"` |
 | `[?site :site/target ?function]` | a function of the project that the call can run |
+| `[?site :site/unsure true]` | it can run any of more than eight, as when it takes a function out of a table |
 | `[?site :within ?function]` | the function that the site is directly in |
 | `[?site :region "go"]` | is in a `go`, `"swap!"`, `"alter"` … |
 | `[?site :load/field ?key]` | reads this key. Its `:name` is `"[':item/price']"` |
@@ -163,7 +183,7 @@ since the branch `main`.
 | rule | says |
 |---|---|
 | `(reaches ?code ?other)` | calls it, directly or through others |
-| `(runs ?site ?function)` | the call runs it, directly or through others |
+| `(runs ?site ?function)` | the call runs it, directly or through others. Calls that are `:site/unsure` are left out |
 | `(does ?site ?effect ?at)` | the call has this effect, at `?at` |
 | `(moves ?place ?other)` | a value can get from one place to the other, as it is, in a map, or in a text |
 

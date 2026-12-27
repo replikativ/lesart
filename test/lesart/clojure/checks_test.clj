@@ -43,7 +43,7 @@
         facts (fn [api] (set (map (juxt :e :a :v) (d/datoms (checks/database api {} files) :eavt))))
         [one other] (map facts [api (assoc api :load load)])]
     (is (= (count one) (count other)))
-    (is (= [:effect-in-swap :effect-in-swap] (map :check (checks/run d/q (checks/database (assoc api :load load) {} files) checks/checks))))))
+    (is (= [:effect-in-swap] (map :check (checks/run d/q (checks/database (assoc api :load load) {} files) checks/checks))))))
 
 (deftest questions
   (let [db (shop "(def state (atom {}))"
@@ -143,3 +143,34 @@
                            [(map :check (checks/run d/q db checks/checks)) (map :code (checks/ask d/q db (:callers checks/questions) {:name "shop/g"}))]))]
     (is (= [[:path-from-outside] ["shop-test/t"]] (found {})))
     (is (= [[] []] (found {:names-only #(clojure.string/starts-with? % "test")})) "but f is used")))
+
+(defn- found [text] (checks/run d/q (checks/database api {} [["a.clj" text]]) (select-keys checks/checks [:effect-in-swap])))
+
+(deftest what-a-call-does-is-one-finding
+  (testing "with the nearest of what it does, and the calls on the way there"
+    (is (= [{:check :effect-in-swap :code "a/put!" :path "a.clj" :line 4 :effect "output" :at {:path "a.clj" :line 2} :way ["a/put!" "a/save" "a/log"]}]
+           (map #(update % :way (partial map :code))
+                (found "(ns a)\n(defn log [x] (println x) (spit \"log\" x))\n(defn save [m k v] (log k) (log v) (assoc m k v))\n(defn put! [state k v] (swap! state save k v))")))))
+  (testing "but not if it can be any of many functions"
+    (let [program (fn [n] (str "(ns a)" (apply str (for [i (range n)] (str "(defn f" i " [m] (println m) m)")))
+                               "(def table {" (apply str (for [i (range n)] (str i " f" i " "))) "}) (defn run! [state k] (swap! state (get table k)))"))]
+      (is (= 1 (count (found (program 3)))))
+      (is (empty? (found (program 20)))))))
+
+(deftest programs-that-are-too-much
+  (let [files [["shop.clj" "(ns shop)
+(defn table [] {:run (fn [x] (println x))})
+(defn start [t] ((:run t) 1))
+(defn -main [] (start (table)))
+(defn page [{:keys [params]}] (slurp (:name params)))
+(defn deep [m] (slurp (:file m)))
+(defn other [{:keys [params]}] (deep {:file (:name params)}))"]]
+        db (fn [bounded] (checks/database (assoc api :bounded bounded) {} files))
+        [exact light] (map db [(fn [_ & more] (apply d/q more)) (constantly nil)])
+        findings (fn [db] (map :code (checks/run d/q db (select-keys checks/checks [:path-from-outside]))))]
+    (is (= [false true] (map #(checks/light? d/q %) [exact light])))
+    (is (= [["shop/-main"] ["shop/-main"]]
+           (map #(map :code (checks/ask d/q % (:callers checks/questions) {:name "shop/start"})) [exact light])))
+    (is (= [["shop/start" "shop/-main"] ["shop/start" "shop/-main"]]
+           (map #(map :code (checks/ask d/q % (:callers checks/questions) {:name "shop/table"})) [exact light])) "one of them the function in the map")
+    (is (= [["shop/page" "shop/deep"] ["shop/page"]] (map findings [exact light])))))

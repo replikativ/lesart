@@ -20,7 +20,8 @@
   "What the queries can use, over what `lesart.clojure.rules/analysis` has added:
 
     (reaches ?a ?b)         code `?a` calls `?b`, directly or through others
-    (runs ?site ?function)  what the call at the site runs, and what that runs
+    (runs ?site ?function)  what the call at the site runs, and what that runs. It
+                            leaves out calls that are :site/unsure
     (does ?site ?effect ?at) the call does something besides giving a value: `?at`
                             is the site where
     (moves ?from ?to)       a value at one place can get to the other, as it is, in
@@ -29,8 +30,9 @@
   '[[(reaches ?a ?b) [?a :code/calls ?b]]
     [(reaches ?a ?b) [?a :code/calls ?c] (reaches ?c ?b)]
 
-    [(runs ?s ?g) [?s :site/target ?g]]
-    [(runs ?s ?g) (runs ?s ?h) [?t :within ?h] [?t :site/target ?g]]
+    [(runs ?s ?g) (sure-target ?s ?g)]
+    [(sure-target ?s ?g) [?s :site/target ?g] (not [?s :site/unsure true])]
+    [(runs ?s ?g) (runs ?s ?h) [?t :within ?h] (sure-target ?t ?g)]
     [(does ?s ?e ?s) [?s :names ?l] [?l :effect ?e]]
     [(does ?s ?e ?t) (runs ?s ?g) [?t :within ?g] [?t :names ?l] [?l :effect ?e]]
 
@@ -137,9 +139,10 @@
     :reports "(ns a.web) (defn page [] 1) (ns a.core (:require [a.web :as web])) (defn f [] (web/page))"
     :passes "(ns a.core) (defn f [] 1) (ns a.web (:require [a.core :as core])) (defn page [] (core/f))"}
    :misspelled-key
-   {:about "A key is read that nothing in the program writes, but for one letter it is one that something writes."
+   {:about "A key is read, at one place only, that nothing in the program writes, but for one letter it is one that something writes."
     :query '[:find ?code ?site ?key ?written :in $ % :where
              [?site :load/field ?f] (not [?f :written true]) (not [?site :outside true]) [?f :name ?key] [(clojure.string/starts-with? ?key "[':")] [?site :in ?code]
+             (not-join [?f ?site] [?other :load/field ?f] [(not= ?other ?site)])
              [?w :written true] [?w :name ?written] [(clojure.string/starts-with? ?written "[':")]
              ;; The same first letter, so that not all keys are compared with all.
              [(subs ?key 0 4) ?start] [(subs ?written 0 4) ?start] [(lesart.clojure.checks/nearly? ?key ?written)]]
@@ -211,14 +214,13 @@
             (keyword (or n (throw (ex-info (str "Not known after :find: " (pr-str found) ". It takes variables, and aggregates like (count ?code).") {:query query}))))))
         (take-while (complement keyword?) (rest query))))
 
-(defn ask
-  "The answers to a check or a question as maps, by the names of its variables.
-  A place has its code, path and line, and an aggregate is called as in :count-code. `q` is the function for queries, `db` has
-  what `lesart.clojure.rules/analysis` found."
-  [q db {:keys [query] :as check} parameters]
-  (let [names (result-names query)
-        rows (apply q query db (into rules (:rules check)) (arguments check parameters))
-        place (places q db (into #{} (mapcat (fn [row] (keep (fn [[k v]] (when (#{:code :site :at} k) v)) (map vector names row)))) rows))
+(defn- rows-of [q db {:keys [query] :as check} parameters]
+  (apply q query db (into rules (:rules check)) (arguments check parameters)))
+
+(defn- described
+  "`rows` of places and other values as maps by `names`."
+  [q db names rows]
+  (let [place (places q db (into #{} (mapcat (fn [row] (keep (fn [[k v]] (when (#{:code :site :at} k) v)) (map vector names row)))) rows))
         at (fn [e] (select-keys (place e) [:path :line]))]
     (->> rows
          (map (fn [row]
@@ -229,17 +231,64 @@
          distinct
          (sort-by (juxt (comp str :path) (comp #(or % 0) :line) (comp str :code))))))
 
+(defn ask
+  "The answers to a check or a question as maps, by the names of its variables.
+  A place has its code, path and line, and an aggregate is called as in :count-code. `q` is the function for queries, `db` has
+  what `lesart.clojure.rules/analysis` found."
+  [q db check parameters]
+  (described q db (result-names (:query check)) (rows-of q db check parameters)))
+
+(defn- by-first
+  "For each place the places that follow it in `steps`, pairs of places."
+  [steps]
+  (persistent! (reduce (fn [m [a b]] (assoc! m a (conj (get m a []) b))) (transient {}) steps)))
+
 (defn- came-from
-  "For the places that `steps`, pairs of places, reach from `sources`: the one before
-  it on a shortest way."
-  [steps sources]
-  (let [after (persistent! (reduce (fn [m [a b]] (assoc! m a (conj (get m a []) b))) (transient {}) steps))]
-    (loop [before (zipmap sources (repeat nil)) now (seq sources)]
-      (if-not now
-        before
-        (let [[before more] (reduce (fn [[before more :as state] [a b]] (if (contains? before b) state [(assoc before b a) (conj more b)]))
-                                    [before []] (for [a now b (after a)] [a b]))]
-          (recur before (seq more)))))))
+  "For the places that can be reached from `sources`: the one before it on a shortest
+  way. `after` has what follows a place."
+  [after sources]
+  (loop [before (zipmap sources (repeat nil)) now (seq sources)]
+    (if-not now
+      before
+      (let [[before more] (reduce (fn [[before more :as state] [a b]] (if (contains? before b) state [(assoc before b a) (conj more b)]))
+                                  [before []] (for [a now b (after a)] [a b]))]
+        (recur before (seq more))))))
+
+(defn- way-to
+  "The places on the way that `before`, see `came-from`, has to `end`, nil without one."
+  [before end]
+  (when (contains? before end) (vec (reverse (take-while some? (iterate before end))))))
+
+(defn- done
+  "What a check finds that says with ?at where a call has an effect. A call that has
+  many is one finding, with the nearest of them and the calls on the :way to it."
+  [q db check parameters]
+  (let [names (result-names (:query check))
+        rows (rows-of q db check parameters)]
+    (if-not (and (seq rows) (every? (set names) [:site :at]))
+      (described q db names rows)
+      (let [rows (map #(zipmap names %) rows)
+            ;; From a call to the functions it runs, and from these to their calls.
+            after (by-first (q '[:find ?a ?b :in $ % :where (or-join [?a ?b] (sure-target ?a ?b) (and [_ :site/target ?a] [?b :within ?a]))] db rules))
+            nearest (for [[{:keys [site]} rows] (group-by #(dissoc % :at :effect) rows)
+                          :let [before (came-from after [site])
+                                ways (keep (fn [row] (when-let [way (way-to before (:at row))] [way row])) rows)]
+                          found (if (seq ways)
+                                  ;; Always the same one of those that are equally near.
+                                  (let [[way row] (first (sort-by (juxt (comp count first) (comp :at second) (comp :effect second)) ways))] [(assoc row :way way)])
+                                  rows)]
+                      found)
+            place (places q db (into #{} (mapcat :way) nearest))
+            names (conj names :way)]
+        (->> nearest
+             (map (fn [row] (update row :way #(vec (dedupe (keep (fn [e] (let [p (place e)] (when (:line p) p))) %))))))
+             (map (apply juxt names))
+             (described q db names)
+             ;; A function can be there more than once, for each that calls it.
+             (group-by #(if (seq (:way %)) (dissoc % :way :at :effect) %))
+             (map (fn [[_ same]] (first (sort-by (comp count :way) same))))
+             (map #(if (seq (:way %)) % (dissoc % :way)))
+             (sort-by (juxt :path :line :code)))))))
 
 (defn- steps-of
   "All steps, pairs of places, that a value can take."
@@ -262,9 +311,8 @@
      (when (seq ends)
        (let [source (into {} (q '[:find ?t ?n :where [?t :outside true] [?t :load/field ?f] [?f :name ?n]] db))
              holds (into #{} (map first) (q '[:find ?a :in $ ?k :where [?a :holds ?k]] db (peek (first ends))))
-             before (came-from (filter (fn [[a b]] (and (holds a) (holds b))) @steps) (keys source))
-             way-to (fn [end] (when (contains? before end) (vec (reverse (take-while some? (iterate before end))))))
-             ways (into {} (for [[site ends] (group-by first ends) :let [ws (keep (comp way-to second) ends)] :when (seq ws)] [site (apply min-key count ws)]))
+             before (came-from (by-first (filter (fn [[a b]] (and (holds a) (holds b))) @steps)) (keys source))
+             ways (into {} (for [[site ends] (group-by first ends) :let [ws (keep #(way-to before (second %)) ends)] :when (seq ws)] [site (apply min-key count ws)]))
              does-harm (into {} (map (fn [[site a]] [a site])) ends)
              first-of (fn [site] (or (some (fn [a] (let [s (does-harm a)] (when (and s (not= s site) (ways s)) s))) (butlast (ways site))) site))
              place (places q db (into (set (keys ways)) (mapcat val) ways))
@@ -280,6 +328,11 @@
                               :then (vec (sort-by order (disj (set (keep about sites)) place)))))))
              ;; The shorter the way, the surer it is.
               (sort-by (juxt (comp count :way) order))))))))
+
+(defn light?
+  "Whether a program was too much for the exact rules, see `lesart.clojure.rules/light`."
+  [q db]
+  (boolean (seq (q '[:find ?e :where [?e :light true]] db))))
 
 (defn- triples
   "What is added in `transaction`, once each, and the last value of what has only one."
@@ -297,11 +350,12 @@
   and `lesart.clojure.rules/transaction`.
 
   With `:load` in `api` large programs take less time: a function that makes a
-  database with that schema of all `[entity attribute value]`."
-  [{:keys [q db-with empty load]} opts files]
+  database with that schema of all `[entity attribute value]`. With `:bounded` they
+  cannot take all memory, see `lesart.clojure.rules/analysis` and `light?`."
+  [{:keys [db-with empty load] :as api} opts files]
   (let [transaction (rules/transaction opts (flow/program opts files))
         db (if load (load (triples transaction)) (db-with empty transaction))]
-    (db-with db (rules/analysis q db))))
+    (db-with db (rules/analysis api db))))
 
 (def ^:private facts-to-ask-for
   #{:path :line :uses :code/calls :private :entry :in :names :effect :site/target :within :region :load/field :writes
@@ -328,7 +382,7 @@
         [n {:keys [in] :as check}] (sort-by key checks)
         :let [given (get parameters n)]
         :when (every? #(contains? given %) in)
-        finding (if (:kind check) (paths q db check steps) (ask q db check given))]
+        finding (if (:kind check) (paths q db check steps) (done q db check given))]
     (assoc finding :check n)))
 
 (defn added

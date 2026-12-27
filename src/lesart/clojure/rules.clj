@@ -185,27 +185,62 @@
     [(from ?n ?a) [?n :load/kind :each] (read-from ?n ?p) [?x :slot/of ?p] [?x :slot/kind :entry] [?x :slot/node ?a]]
     [(from ?n ?a) [?n :load/field ?f] (read-from ?n ?p) [?x :store/field ?f] [?x :store/base ?b] (at ?b ?p) [?x :store/node ?a]]])
 
+(def light
+  "`rules` for programs that are too much for them, such as interpreters: there each value
+  can become an argument of each function, in any list. Here maps and lists stay in the
+  function that made them. For what goes from one function to another in them, only
+  functions count, by the key that they are under, whichever map that is in. Who
+  calls whom is found about as well, but text from outside is lost in a map."
+  (conj (mapv (fn [[[head :as h] [clause] :as rule]]
+                (if (and (= 'at head) (contains? '#{read given target} clause) (not-any? '#{[?o :taint true]} rule))
+                  (conj rule (list 'not [(last h) :merged true]))
+                  rule))
+              rules)
+        '[(read ?n ?v) [?n :load/field ?f] [?s :slot/field ?f] [?s :slot/kind :member] [?s :slot/node ?m] (at ?m ?v) [?v :function true]]))
+
+(def ^:private most
+  "How much the rules may find before `light` ones have to do. Programs of 100,000 lines stay below it."
+  30000000)
+
+(def ^:private sure
+  "How many functions a call can run and still tell something about each of them. A
+  method has some implementations. A function out of a table by a name that is not known
+  can be any of them, so that everything seems to call everything."
+  8)
+
 (defn analysis
   "What the rules find in `db`, which has a `transaction`, as data to add to it, so
-  that a check does not have to work it out again. `q` is the function for queries:
+  that a check does not have to work it out again:
 
     :site/target   the functions that a call can run
+    :site/unsure   a call has this if these are many, so that each of them is a guess
     :code/calls    who calls whom, by name
     :holds         kinds of harm that a value from outside can do at a place
     :from          the places that a place has its value from, across calls and
                    collections, besides what the code itself says
-    :finding/…     where such a value gets to: its code, its site, and the kind"
-  [q db]
+    :finding/…     where such a value gets to: its code, its site, and the kind
+    :light         an entity has this if only the `light` rules could be used
+
+  `q` is the function for queries. `bounded` is one that takes a number before the
+  query and gives nil if there is more to work out than that; without it nothing
+  keeps large programs from taking all memory."
+  [{:keys [q bounded]} db]
   (let [made (volatile! 0)
-        row (fn [& avs] (let [e (str "row" (vswap! made inc))] (map (fn [[a v]] [:db/add e a v]) (partition 2 avs))))]
-    (into [] (mapcat (fn [[kind a b c]]
-                       (case kind
-                         :target [[:db/add a :site/target b]]
-                         :calls [[:db/add a :code/calls b]]
-                         :holds [[:db/add a :holds b]]
-                         :from [[:db/add a :from b]]
-                         :finding (row :finding/code a :finding/site b :finding/kind c))))
-          (q '[:find ?k ?a ?b ?c :in $ % :where (result ?k ?a ?b ?c)] db (into rules results)))))
+        row (fn [& avs] (let [e (str "row" (vswap! made inc))] (map (fn [[a v]] [:db/add e a v]) (partition 2 avs))))
+        query '[:find ?k ?a ?b ?c :in $ % :where (result ?k ?a ?b ?c)]
+        exact (if bounded (bounded most query db (into rules results)) (q query db (into rules results)))
+        found (or exact (q query db (into light results)))
+        targets (frequencies (keep (fn [[kind site]] (when (= :target kind) site)) found))]
+    (into (cond-> (vec (for [[site n] targets :when (< sure n)] [:db/add site :site/unsure true]))
+            (not exact) (conj [:db/add "light" :light true]))
+          (mapcat (fn [[kind a b c]]
+                    (case kind
+                      :target [[:db/add a :site/target b]]
+                      :calls [[:db/add a :code/calls b]]
+                      :holds [[:db/add a :holds b]]
+                      :from [[:db/add a :from b]]
+                      :finding (row :finding/code a :finding/site b :finding/kind c))))
+          found)))
 
 (defn transaction
   "The facts as data for an empty database with `schema`. With `:outside` in the
