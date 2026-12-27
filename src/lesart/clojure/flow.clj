@@ -835,7 +835,7 @@
 (def ^:private known-macros
   "What macros of common libraries do with their arguments: run them one after
   the other, as Clojure's `let` does, or define something."
-  {"clojure.core.async/go" [:does "go"] "clojure.core.async/thread" [:does :elsewhere] "clojure.core.async/io-thread" [:does :elsewhere] "clojure.core.async/go-loop" [:loop "go"] "cljs.core.async/go" [:does "go"] "cljs.core.async/go-loop" [:loop "go"]
+  {"clojure.core.async/go" [:does "go"] "clojure.core.async/thread" [:does :elsewhere] "clojure.core.async/io-thread" [:does :elsewhere] "clojure.core.async/go-loop" [:loop "go"]
    "cljs.core.async.macros/go" [:does "go"] "cljs.core.async.macros/go-loop" [:loop "go"]
    "clojure.test/testing" [:does nil] "clojure.test/is" [:does nil] "clojure.test/are" [:none] "clojure.test/deftest" [:define] "clojure.test/thrown?" [:does nil] "clojure.test/use-fixtures" [:does nil]
    "clojure.test.check.properties/for-all" [:let] "superv.async/go-try" [:does "go"] "superv.async/go-loop-try" [:loop "go"]})
@@ -864,7 +864,7 @@
   "The value of a form whose head `full` is not a function that is known, `:none`
   if it does not look like a macro."
   [{:keys [index expand context] :as env} full [head & args :as form]]
-  (let [[what region] (known-macros full) n (name head) channel #(object! env :state [["val" %]])]
+  (let [[what region] (or (known-macros full) (known-macros (str/replace full #"^cljs\." "clojure."))) n (name head) channel #(object! env :state [["val" %]])]
     (case what
       :does (let [v (body (cond-> env region (in-region region)) (cond->> args (= "superv.async/go-try" full) rest))] (if (re-find #"async/(go|thread|io-thread)" full) (channel v) v))
       :loop (channel (looped (in-region env region) (first (filter vector? args)) (rest (drop-while (complement vector?) args))))
@@ -881,7 +881,7 @@
             (and (str/starts-with? n "def") (symbol? (first args)) (next args) (not (str/starts-with? n "default")))
             (if (seq (arities (rest args)))
               (definition! env "defn" (first args) (rest args))
-              (let [env (assoc env :code (str (:ns context) "/" (name (first args)))) v (either env (mapv #(value env %) (rest args)))]
+              (let [env (assoc env :code (str (:ns context) "/" (name (first args)))) _ (fact env :defined (:code env) (:path env) (:line env)) v (either env (mapv #(value env %) (rest args)))]
                 (when v (fact env :assign (var-place (:code env)) v))
                 nil))
             (= :macro (:kind (get index full)))
@@ -1044,7 +1044,10 @@
         (value (assoc base :context context :line line :code (str (:ns context)) :form nil) form)
         (catch StackOverflowError _ (vswap! facts conj! [:unread path line "Nested too deeply"]))
         (catch Exception e (vswap! facts conj! [:unread path line (str (or (ex-message e) (class e)) ": " (first (str/split-lines text)))]))))
-    (when model? (doseq [ns-name (distinct (keep (comp :ns :context) forms))] (vswap! facts conj! [:model-of ns-name])))
+    (doseq [ns-name (distinct (keep (comp :ns :context) forms))]
+      ;; For what is in no definition. It has no line.
+      (vswap! facts conj! [:defined (str ns-name) path nil])
+      (when model? (vswap! facts conj! [:model-of ns-name])))
     (persistent! @facts)))
 
 (defn program

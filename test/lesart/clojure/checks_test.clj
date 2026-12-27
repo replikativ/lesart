@@ -113,3 +113,13 @@
       (let [copy "(defn copy [x] (cond (map? x) (into {} (map (fn [[k v]] [k (copy v)])) x) (coll? x) (mapv copy x) :else x))"]
         (is (= [[:path-from-outside "shop/g"]]
                (found copy "(defn f [] (slurp (:a (copy {:a \"b\"}))))" "(defn g [{:keys [params]}] (slurp (:a (copy params))))")))))))
+
+(deftest all-code-has-a-place
+  (let [db (checks/database api {} [["shop.cljs" "(ns shop (:require [cljs.test :refer-macros [deftest is]] [web :refer [defroutes]]))
+(defn f [] 1)
+(deftest f-test (is (f)))
+(defroutes routes (f))
+(f)"]])]
+    (is (= [["shop" nil] ["shop/f-test" 3] ["shop/routes" 4]]
+           (sort-by first (map (juxt :code :line) (checks/ask d/q db (:affected checks/questions) {:name "shop/f"})))))
+    (is (= #{"shop.cljs"} (set (map :path (checks/ask d/q db (:affected checks/questions) {:name "shop/f"})))))))

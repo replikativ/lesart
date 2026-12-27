@@ -13,7 +13,8 @@
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
             [lesart.clojure.flow :as flow]
-            [lesart.clojure.rules :as rules]))
+            [lesart.clojure.rules :as rules])
+  (:import [java.util HashMap HashSet]))
 
 (def rules
   "What the queries can use, over what `lesart.clojure.rules/analysis` has added:
@@ -122,7 +123,7 @@
    :never-reached
    {:about "Code that no other code uses, and that is neither a test nor `-main`. In a library this can be what others use: name the namespaces to look at."
     :query '[:find ?code :in $ % ?namespaces :where
-             [?code :path _] [?code :name ?n] [(clojure.string/starts-with? ?n ?namespaces)] (not [?code :entry true]) (not [?code :private true]) (not [_ :uses ?code])]
+             [?code :line _] [?code :name ?n] [(clojure.string/starts-with? ?n ?namespaces)] (not [?code :entry true]) (not [?code :private true]) (not [_ :uses ?code])]
     :in [:namespaces]
     :parameters {:namespaces "a"}
     :reports "(ns a) (defn old [x] x) (defn -main [& args] 1)"
@@ -274,10 +275,11 @@
 (defn- triples
   "What is added in `transaction`, once each, and the last value of what has only one."
   [transaction]
-  (let [one? (fn [a] (not= :db.cardinality/many (:db/cardinality (get rules/schema a))))
-        [ones manies] ((juxt filter remove) (fn [[_ _ a]] (one? a)) transaction)]
-    (concat (map (fn [[[e a] v]] [e a v]) (reduce (fn [m [_ e a v]] (assoc m [e a] v)) {} ones))
-            (distinct (map (comp vec rest) manies)))))
+  (let [many? (into #{} (keep (fn [[a {:db/keys [cardinality]}]] (when (= :db.cardinality/many cardinality) a))) rules/schema)
+        ones (HashMap.) manies (HashSet.)]
+    (doseq [[_ e a v] transaction]
+      (if (many? a) (.add manies [e a v]) (.put ones [e a] v)))
+    (concat manies (map (fn [[[e a] v]] [e a v]) ones))))
 
 (defn database
   "`files`, `[path text]` for each, as a database with all that the checks need.
