@@ -166,7 +166,7 @@
 (defn deep [m] (slurp (:file m)))
 (defn other [{:keys [params]}] (deep {:file (:name params)}))"]]
         db (fn [bounded] (checks/database (assoc api :bounded bounded) {} files))
-        [exact light] (map db [(fn [_ & more] (apply d/q more)) (fn [limit & more] (when (< 30000000 limit) (apply d/q more)))])
+        [exact light] (map db [(fn [_ & more] (apply d/q more)) (fn [limit & more] (when (< 60000000 limit) (apply d/q more)))])
         findings (fn [db] (map :code (checks/run d/q db (select-keys checks/checks [:path-from-outside]))))]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"too much" (db (constantly nil))))
     (is (= [false true] (map #(checks/light? d/q %) [exact light])))

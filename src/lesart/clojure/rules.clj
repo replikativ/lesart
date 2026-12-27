@@ -199,8 +199,8 @@
         '[(read ?n ?v) [?n :load/field ?f] [?s :slot/field ?f] [?s :slot/kind :member] [?s :slot/node ?m] (at ?m ?v) [?v :function true]]))
 
 (def ^:private most
-  "How much the rules may find before `light` ones have to do. Programs of 100,000 lines stay below it."
-  30000000)
+  "How much the rules may find before `light` ones have to do. Most programs of 100,000 lines stay below it."
+  60000000)
 
 (def ^:private sure
   "How many functions a call can run and still tell something about each of them. A
@@ -231,7 +231,7 @@
         query '[:find ?k ?a ?b ?c :in $ % :where (result ?k ?a ?b ?c)]
         exact (if bounded (bounded most query db (into rules results)) (q query db (into rules results)))
         found (or exact
-                  (if bounded (bounded (* 4 (long most)) query db (into light results)) (q query db (into light results)))
+                  (if bounded (bounded (* 2 (long most)) query db (into light results)) (q query db (into light results)))
                   (throw (ex-info "This program is too much to follow" {:type ::too-much})))
         targets (frequencies (keep (fn [[kind site]] (when (= :target kind) site)) found))]
     (into (cond-> (vec (for [[site n] targets :when (< sure n)] [:db/add site :site/unsure true]))
