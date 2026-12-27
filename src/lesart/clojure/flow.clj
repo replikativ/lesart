@@ -75,6 +75,7 @@
     (fact env :new t t) (fact env kind t)
     (when over (fact env :over t over))
     (when type (fact env :type t (str "t:" type)))
+    (when (:table env) (fact env :table t))
     (doseq [[key node] slots]
       (when node (fact env :slot t key node))
       ;; Also a constant takes the place of what was there.
@@ -521,7 +522,7 @@
 (defn- function!
   "The place of a function. `named` is called with each arity and its place."
   [env tail & [named around]]
-  (let [t (fresh env)]
+  (let [env (dissoc env :table) t (fresh env)]
     (doseq [[params :as arity] (arities tail)]
       (let [g (arity! env (:code env) arity around)]
         (fact env :new t g)
@@ -618,7 +619,7 @@
         env (assoc env :code full)]
     (fact env :defined full (:path env) (or (at-line env target) (:line env)))
     (cond
-      (#{"def" "defonce"} head) (some->> (value env (last tail)) (fact env :assign v))
+      (#{"def" "defonce"} head) (some->> (value (assoc env :table true) (last tail)) (fact env :assign v))
       :else (let [functions (function! env tail (fn [params g]
                                                   (when-not (= "defmacro" head)
                                                     (fact env :named g)
