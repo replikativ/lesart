@@ -148,7 +148,7 @@
 
 (deftest what-a-call-does-is-one-finding
   (testing "with the nearest of what it does, and the calls on the way there"
-    (is (= [{:check :effect-in-swap :code "a/put!" :path "a.clj" :line 4 :effect "output" :at {:path "a.clj" :line 2} :way ["a/put!" "a/save" "a/log"]}]
+    (is (= [{:check :effect-in-swap :code "a/put!" :path "a.clj" :line 4 :effect "io" :at {:path "a.clj" :line 2} :way ["a/put!" "a/save" "a/log"]}]
            (map #(update % :way (partial map :code))
                 (found "(ns a)\n(defn log [x] (println x) (spit \"log\" x))\n(defn save [m k v] (log k) (log v) (assoc m k v))\n(defn put! [state k v] (swap! state save k v))")))))
   (testing "but not if it can be any of many functions"
@@ -201,7 +201,10 @@
 
 (deftest a-place-is-in-its-own-file
   (is (= [[:sql-from-outside "b/show" "src/b.clj" 1]]
-         (report ["src/b.clj" bad] ["src/b.cljs" "(ns b)\n(defn show [x] x)"]))))
+         (report ["src/b.clj" bad] ["src/b.cljs" "(ns b)\n(defn show [x] x)"])))
+  (is (= [[:effect-in-swap "a" "src/a.clj" 3]]
+         (report ["src/a.clj" "(ns a)\n(def st (atom 1))\n(swap! st (fn [x] (println x) x))"] ["src/a.cljs" "(ns a)"]))
+      "also what is in no definition"))
 
 (deftest a-go-block-in-a-function-in-a-go-block
   (is (= [] (report "(ns a (:require [clojure.core.async :as async])) (defn all [cs] (async/go (mapv (fn [c] (async/go (async/<! c))) cs)))"
@@ -219,11 +222,14 @@
 (deftest pages
   (let [page (fn [space body] (map first (report (str "(ns a (:require [" space " :as h])) (defn show [{:keys [params]}] {:body " body "})"))))]
     (is (= [:html-from-outside] (page "hiccup.core" "(h/html [:body [:b (:q params)]])")))
+    (is (= [] (page "hiccup.core" "(h/html [:body [:input {:value (:q params)}]])")) "attributes are escaped")
+    (is (= [:html-from-outside] (page "hiccup.core" "(h/html (into [:ul] (map (fn [x] [:li {:class 1} x]) (:q params))))")))
     (is (= [] (page "hiccup.core" "(h/html [:body [:b (h/h (:q params))]])")))
     (is (= [] (page "hiccup2.core" "(str (h/html [:body [:b (:q params)]]))")))))
 
 (deftest who-uses-what
   (is (= [] (report "(ns a) (def ^:private sch {:a 1}) (defn ^{:schema sch} f [x] x)")) "in metadata")
+  (is (= [] (report "(ns a (:require [schema.core :as s])) (def ^:private Shop {:id s/Int}) (s/defn f :- Shop [x :- Shop] x)")) "in types")
   (is (= [[:unused-private "a/b" "f0.clj" 1]] (report "(ns a) (declare c b) (defn- b [] 1) (defn c [] 1)")) "to declare is not to use")
   (is (= ["a.core/two"]
          (map :code (checks/run d/q (checks/database api {} [["w.clj" "(ns a.web) (defn page [] 1)"]
@@ -233,7 +239,8 @@
 (deftest functions-that-call-each-other-many-times
   (let [calls (fn [n] (apply str (repeat 80 (str "(f" n " g)"))))
         text (str "(ns a) (defn f0 [g] (g)) " (apply str (for [i (range 1 5)] (str "(defn f" i " [g] (g) " (calls (dec i)) ")"))))]
-    (is (vector? (checks/run d/q (checks/database api {} [["a.clj" text]]) checks/checks)))))
+    (is (vector? (checks/run d/q (checks/database api {} [["a.clj" text]]) checks/checks)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"too much" (checks/database api {:most 100000} [["a.clj" text]])))))
 
 (deftest what-a-change-adds
   (let [run (fn [path text] (checks/run d/q (checks/database api {} [[path text]]) checks/checks))
@@ -244,9 +251,21 @@
     (is (= 1 (count (checks/added before (run "src/w.clj" (text "(io/delete-file q)"))))) "the same place leads to more harm")
     (is (= [] (checks/added (run "src/w.clj" (text "(io/delete-file q)")) before)))))
 
+(deftest the-order-of-files-does-not-count
+  (let [run (fn [path] (checks/run d/q (checks/database api {} (sort [["g.clj" "(ns g (:require [i :as i] [w :as w])) (defn both [x] (w/out x) (i/io x) x) (defn go [st] (swap! st both))"]
+                                                                      ["w.clj" "(ns w) (defn out [x] (println x))"] [path "(ns i) (defn io [x] (spit x x))"]]))
+                                   checks/checks))]
+    (is (= 1 (count (run "i.clj"))))
+    (is (= [] (checks/added (run "i.clj") (run "x/i.clj")) (checks/added (run "x/i.clj") (run "i.clj"))))))
+
+(deftest for-another-platform
+  (let [names (fn [platform path] (set (map first (d/q '[:find ?n :where [?c :line _] [?c :path _] [?c :name ?n]]
+                                                       (checks/database api {:platform platform} [[path "(ns a) #?(:bb (defn for-bb [] 1) :clj (defn for-clj [] 1) :cljs (defn for-cljs [] 1))"]])))))]
+    (is (= [#{"a/for-clj"} #{"a/for-bb"} #{"a/for-cljs"}] (map #(names % "a.cljc") [nil :bb :cljs])))))
+
 (deftest a-project-with-mistakes
   (doseq [text ["{:library 1}" "{:library {:a {}}}" "{:library {\"a/b\" {:danger 1}}}" "{:library {\"a/b\" {:dangers []}}}" "{:outside \"params\"}" "{:platform :jvm}"
-                "{:parameters {:forbidden-dependency 1}}" "{:without 1}" "{:checks [1]}" "{} {:checks 5}" "[]"
+                "{:parameters {:forbidden-dependency 1}}" "{:parameters {:forbidden-dependency {:layers 5}}}" "{:parameters {:never-reached {:namespaces [\"a\"]}}}" "{:without 1}" "{:checks [1]}" "{} {:checks 5}" "[]"
                 "{:checks {:effect-in-swap {:about \"x\" :query [:find ?code :where [?code :name _]] :reports \"(ns a)\" :passes \"\"}}}"]]
     (is (thrown? clojure.lang.ExceptionInfo (checks/project text)) text))
   (is (= checks/checks (:checks (checks/project "; nothing yet")) (:checks (checks/project "")) (:checks (checks/project nil))))
@@ -256,6 +275,8 @@
   (let [db (checks/database api {} [["a.clj" "(ns a) (defn f [] 1) (defn g [] (f))"]])
         ask (fn [clause] (map :code (checks/ask d/q db {:query [:find '?code :in '$ '% :where '[?f :name "a/f"] clause]} {})))]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no rule reachs, but .*reaches" (ask '(or (and [?code :name "a/g"] (reachs ?code ?f)) [?code :private true]))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no rule reachs"
+                          (checks/ask d/q db {:query '[:find ?code :in $ % :where (mine ?code)] :rules '[[(mine ?a) (reachs ?a ?b)]]} {})))
     (is (= ["a/g"] (ask '($ reaches ?code ?f)) (ask '(or-join [?code ?f] (reaches ?code ?f)))))))
 
 (deftest a-check-runs-at-once

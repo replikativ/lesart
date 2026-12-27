@@ -47,9 +47,12 @@
 (declare form-end)
 
 (def ^:private ^:dynamic *syntax-quotes*
-  "In how many syntax quotes a form is. What the reader makes of them grows with
-  each by several times."
+  "How many syntax quotes there are around a form without an unquote between them.
+  What the reader makes of them grows with each by several times."
   0)
+
+(defn- unquoted-end ^long [^String s ^long start]
+  (binding [*syntax-quotes* (max 0 (dec (long *syntax-quotes*)))] (form-end s start)))
 
 (defn- syntax-quoted-end ^long [^String s ^long quote-at]
   (when (= 3 *syntax-quotes*) (fail! "Too many syntax quotes in each other" quote-at))
@@ -95,7 +98,7 @@
       \\ (token-end s (min limit (+ i 2)))
       (\' \@) (form-end s (inc i))
       \` (syntax-quoted-end s i)
-      \~ (form-end s (if (= \@ (at (inc i))) (+ i 2) (inc i)))
+      \~ (unquoted-end s (if (= \@ (at (inc i))) (+ i 2) (inc i)))
       \^ (two-forms (inc i))
       \# (case (at (inc i))
            \" (string-end s (inc i))

@@ -272,7 +272,7 @@
             :let [shell (when (= :shell which) (first (keep-indexed (fn [i x] (when (#{"-c" "/c" "-Command"} x) (inc i))) arguments)))]
             [i node] (map-indexed vector nodes)
             :when (and node (or (= :all which) (= i which) (= i shell)))]
-      (fact env :danger kind s (case how :first (load! env node "[0]") :each (load! env node "[]") :inside (derived env [node]) node)))
+      (fact env :danger kind s (case how :first (load! env node "[0]") :each (load! env node "[]") :inside (let [t (fresh env)] (fact env :shows t node) t) node)))
     (when cleans (fact env :cleans s (if (= :all cleans) "*" (name cleans))))
     (doseq [e effect] (fact env :effect full e))
     (doseq [i lazy] (when-let [node (nth nodes i nil)] (fact env :lazy s node)))
@@ -517,9 +517,11 @@
       "effect" (fact env :effect (:code env) kind)
       (derived env (map :node args)))))
 
-(def ^:private most-copies
-  "How many functions are copied for the code of one file, see `copy!`."
-  5000)
+(defn- room?
+  "Whether there may be another copy of a function. Those that call each other many
+  times would be copied without end."
+  [{:keys [facts made most-copied]}]
+  (< (+ (long @made) (count @facts)) (long most-copied)))
 
 (defn- call-var
   "The value of calling the var `full` with `args`."
@@ -534,8 +536,7 @@
       (:fields known) (object! env :mapping (map (fn [f node] [(str "[':" f "']") node]) (:fields known) nodes) nil (:type known))
       (= :record-of-map (:kind known)) (object! env :mapping nil (first nodes) (:type known))
       (and (:applies known) (< (count (:copies env)) 3) (not (contains? (:copies env) full))
-           ;; Functions that call each other many times would be copied without end.
-           (< (vswap! (:copied env) inc) most-copies))
+           (room? env))
       (call! env (copy! env full known (count args)) nodes)
       known (let [{:keys [arities rest]} known n (count args)]
               (call! env (cond (contains? arities n) (str (var-place full) "|" n)
@@ -1046,15 +1047,15 @@
     form))
 
 (defn- forms-of
-  "The forms of a file as `{:form :context :line :text :defines}`, and in the
-  metadata `:unread`, `[line message]` of what could not be read."
+  "The forms of a file as `{:form :written :context :line :text :defines}`, where
+  `:written` still has the types that are not in `:form`, and in the metadata `:unread`, `[line message]` of what could not be read."
   [{:keys [platform]} path text]
-  (let [slices (reader/slices text) all (reader/platforms (reader/extension path) [:clj]) platform (if (some #{platform} all) platform (first all))
+  (let [slices (reader/slices text) all (reader/platforms (reader/extension path) [:clj]) platform (if (and platform (next all)) platform (first all))
         read (for [{:keys [context form line error] :as slice} (reader/read-slices slices platform {:positions true})]
                (try (let [form (unannotated form)]
                       ;; What is too deep to go through is so here, and not where all files are looked at.
                       (dorun (tree-seq coll? seq form))
-                      (assoc slice :form form :defines (defined context form)))
+                      (assoc slice :form form :written (:form slice) :defines (defined context form)))
                     (catch Exception e (assoc slice :form nil :error (or error (message e))))
                     (catch StackOverflowError _ (assoc slice :form nil :error "Nested too deeply"))))]
     (with-meta (filterv (comp some? :form) read)
@@ -1071,14 +1072,14 @@
   "What a form uses of the program, `[code name]`. `code` is the definition around
   it: some have more than one inside, as in a `let`. Also what is quoted counts,
   a macro may use it, and what is in the metadata, as in `^{:schema s} f`."
-  [{:keys [index]} {:keys [context form]}]
+  [{:keys [index]} {:keys [context written]}]
   (let [children (fn [x] (concat (when (coll? x) (seq x)) (vals (dissoc (meta x) :line :column :end-line :end-column))))
         inner (fn [x] (when (and (seq? x) (symbol? (second x)))
                         (let [full (str (:ns context) "/" (name (second x)))]
-                          (when (and (contains? index full) (contains? (defined context x) full)) full))))
+                          (when (and (contains? index full) (contains? (defined context (unannotated x)) full)) full))))
         ;; A list, since code can be deep.
         found (volatile! (transient #{}))]
-    (loop [[[code x] & left] (list [(str (:ns context)) form])]
+    (loop [[[code x] & left] (list [(str (:ns context)) written])]
       (let [code (or (inner x) code)]
         (when (symbol? x)
           (when-let [n (resolve-name context x)]
@@ -1087,10 +1088,10 @@
           (when (seq left) (recur left)))))
     (sort (persistent! @found))))
 
-(defn- file-facts [{:keys [names-only] :as opts} {:keys [index several methods] :as program} model? [path forms]]
+(defn- file-facts [{:keys [names-only most] :as opts} {:keys [index several methods made most-copied] :as program} model? [path forms]]
   (let [names-only? (and names-only (names-only path))
         facts (volatile! (transient []))
-        base {:facts facts :counter (volatile! 0) :file path :path path :index index :several several :java-methods methods :copied (volatile! 0)
+        base {:facts facts :counter (volatile! 0) :file path :path path :index index :several several :java-methods methods :made made :most-copied most-copied
               :library (merge library/functions (:library opts))
               :expand (when-not model? (:expand opts)) :locals {} :regions #{}}]
     (doseq [[line message] (:unread (meta forms))] (vswap! facts conj! [:unread path line message]))
@@ -1101,6 +1102,8 @@
         ;; What nothing uses is no mistake here.
         (vswap! facts conj! [:entry full]))
       (doseq [{:keys [form context line]} forms]
+        (when (and most (< (long most) (+ (long @made) (count @facts))))
+          (throw (ex-info "This program is too much to follow" {:type :lesart.clojure/too-much})))
         (try
           (value (assoc base :context context :line line :code (str (:ns context)) :form nil) form)
           (catch StackOverflowError _ (vswap! facts conj! [:unread path line "Nested too deeply"]))
@@ -1109,7 +1112,7 @@
       ;; For what is in no definition. It has no line.
       (vswap! facts conj! [:defined (str ns-name) path nil])
       (when model? (vswap! facts conj! [:model-of ns-name])))
-    (persistent! @facts)))
+    (let [facts (persistent! @facts)] (vswap! made + (count facts)) facts)))
 
 (defn program
   "The facts of `files`, `[path text]` for each. The options:
@@ -1121,7 +1124,9 @@
     :library   what functions of more libraries do, see `lesart.clojure.library`
     :names-only  a function of the path of a file, whether to read only which names
                it defines and uses: for tests, say, which can be half of the code
-    :platform  what to read of `.cljc` files, `:clj` unless told otherwise"
+    :platform  what to read of `.cljc` files, `:clj` unless told otherwise
+    :most      how many facts there may be. If there are more, this throws with the
+               `:type` `:lesart.clojure/too-much`"
   [{:keys [models] :as opts} files]
   (let [read (fn [files] (mapv (fn [[path text]] [path (forms-of opts path text)]) (filter #(reader/clojure-file? (first %)) files)))
         own (read files) models (read models)
@@ -1130,8 +1135,14 @@
         ;; What the program declares first and defines later. Models count more.
         index (-> {} (into own-index) (into (map (fn [[n d]] [n (assoc d :model true)])) (definitions models)))
         index (reduce (fn [index [n is]] (assoc-in index [n :applies] is)) index (applied index))
+        ;; Definitions and namespaces that are in more than one file.
         several (into #{} (keep (fn [[n paths]] (when (next paths) n)))
-                      (reduce (fn [found [n {:keys [path]}]] (update found n (fnil conj #{}) path)) {} own-index))
+                      (reduce (fn [found [n path]] (update found n (fnil conj #{}) path)) {}
+                              (concat (map (fn [[n {:keys [path]}]] [n path]) own-index)
+                                      (for [[path forms] own, n (distinct (map (comp str :ns :context) forms))] [n path]))))
         methods (into #{} (mapcat (fn [[_ forms]] (mapcat (comp own-methods :form) forms))) own)
-        program {:index index :several several :methods methods}]
-    (into [] cat (concat (map #(file-facts opts program false %) own) (map #(file-facts opts program true %) models)))))
+        program {:index index :several several :methods methods :made (volatile! 0)
+                 ;; Without copies there are some 0.2 facts for each character.
+                 :most-copied (+ 2000000 (quot (long (transduce (map (comp count second)) + files)) 2))}]
+    (-> (reduce (fn [found file] (into found (file-facts opts program false file))) [] own)
+        (as-> found (reduce (fn [found file] (into found (file-facts opts program true file))) found models)))))

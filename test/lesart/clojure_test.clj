@@ -151,3 +151,9 @@
     (is (str/ends-with? error "(line 2)")))
   (testing "nor does deep nesting"
     (is (some? (:error (read/file "a.clj" (str "(def a 1) " (apply str (repeat 100000 "(")))))))))
+
+(deftest syntax-quotes-in-each-other
+  (testing "with an unquote between them, as macros have it"
+    (is (= 2 (count (:forms (read/file "a.clj" "(defmacro m [x] `(a ~(if x `(b ~(if x `(c ~(if x `(d ~(f `(e ~x))))))))))\n(def y 1)"))))))
+  (testing "without, what the reader makes of them grows beyond all bounds"
+    (is (re-find #"Too many syntax quotes" (:error (read/file "a.clj" (str "(def x " (apply str (repeat 12 "`")) "(a b c))")))))))

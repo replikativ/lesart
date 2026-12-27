@@ -5,7 +5,7 @@
              outside. The argument is its number, or :all, or :shell for what
              follows \"-c\". `how` is :first for the first element of a vector
              there, as in `[\"select …\" x]`, :each for any element, and
-             :inside for what is anywhere in it.
+             :inside for what is anywhere in its vectors and sequences, but not maps.
     :cleans  the kind of harm that the result cannot do any more, or :all
     :effect  what it does besides giving a value: :output, :io, :state, or :blocks
     :lazy    the arguments that its result still reads later
@@ -65,7 +65,7 @@
    {"ring.util.codec/url-encode" {:cleans :all} "ring.util.codec/form-encode" {:cleans :all} "java.net.URLEncoder/encode" {:cleans :all} "URLEncoder/encode" {:cleans :all}}
    ;; --- pages
    (each ["hiccup2.core/raw" "hiccup.util/raw-string" "selmer.filters/safe"] {:danger [[:html 0]]})
-   ;; Those of Hiccup 1 do not escape.
+   ;; Those of Hiccup 1 escape only attributes.
    (each (concat ["hiccup.core/html"] (in "hiccup.page" ["html4" "html5" "xhtml"])) {:danger [[:html :all :inside]]})
    (each ["hiccup.util/escape-html" "hiccup.core/h" "hiccup2.core/html"] {:cleans :html})
    ;; --- data that makes objects

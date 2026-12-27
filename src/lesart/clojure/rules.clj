@@ -12,7 +12,7 @@
         (for [a [:content :new :assign :derives :guards :cleans :over :without :calls :may-call :in :label :returns :names :type :method/of :method/function :method-call/site :method-call/on :unexpanded :taints
                  :load/base :load/field :store/base :store/field :store/node :slot/of :slot/field :slot/node :within :writes :lazy :danger/kind :danger/site :danger/node :leaves/resource :leaves/node :leaves/site
                  :site/target :code/calls :holds :from :uses :finding/code :finding/site :finding/kind
-                 :arg/site :arg/node :param/of :param/node :rest/of :rest/node :sink/kind :sink/node]]
+                 :shows :arg/site :arg/node :param/of :param/node :rest/of :rest/node :sink/kind :sink/node]]
           [a {:db/valueType :db.type/ref :db/cardinality :db.cardinality/many}])))
 
 (def flow
@@ -121,6 +121,12 @@
     [(inside ?c ?o) (own ?c _ ?d) (inside ?d ?o)]
     [(inside ?c ?o) [?c :over ?m] (carries ?m ?o)]
 
+    ;; What is in a page, but not in the maps there: attributes are escaped.
+    [(at ?n ?o) (shown ?n ?o) [?o :taint true]]
+    [(shown ?n ?c) [?n :shows ?x] (at ?x ?c)]
+    [(shown ?n ?d) (shown ?n ?c) (not [?c :mapping true]) (own ?c _ ?d)]
+    [(shown ?n ?d) (shown ?n ?c) (not [?c :mapping true]) [?c :over ?m] (at ?m ?d)]
+
     ;; What a function makes of the text it was given, this call gave.
     [(text-out ?g ?n ?o) [?g :returns ?n] [?o :taint true]]
     [(text-out ?g ?m ?o) (text-out ?g ?n ?o) [?n :assign ?m]]
@@ -224,7 +230,7 @@
   `q` is the function for queries. `bounded` is one that takes a number before the
   query and gives nil if there is more to work out than that; without it nothing
   keeps large programs from taking all memory. If the light rules find too much as
-  well, this throws with `:type` `::too-much`."
+  well, this throws with `:type` `:lesart.clojure/too-much`."
   [{:keys [q bounded]} db]
   (let [made (volatile! 0)
         row (fn [& avs] (let [e (str "row" (vswap! made inc))] (map (fn [[a v]] [:db/add e a v]) (partition 2 avs))))
@@ -232,7 +238,7 @@
         exact (if bounded (bounded most query db (into rules results)) (q query db (into rules results)))
         found (or exact
                   (if bounded (bounded (* 2 (long most)) query db (into light results)) (q query db (into light results)))
-                  (throw (ex-info "This program is too much to follow" {:type ::too-much})))
+                  (throw (ex-info "This program is too much to follow" {:type :lesart.clojure/too-much})))
         targets (frequencies (keep (fn [[kind site]] (when (= :target kind) site)) found))]
     (into (cond-> (vec (for [[site n] targets :when (< sure n)] [:db/add site :site/unsure true]))
             (not exact) (conj [:db/add "light" :light true]))
@@ -271,7 +277,7 @@
          :writes (do (add (id a) op (id b)) (add (id b) :written true))
          :without (do (add (id a) op (id b)) (add (id b) :replaced true))
          :type (do (add (id a) :type (id b)) (when (methods b) (add (id a) :matters true)))
-         (:new :assign :derives :guards :over :may-call :in :within :lazy :uses :names :unexpanded) (add (id a) op (id b))
+         (:new :assign :derives :shows :guards :over :may-call :in :within :lazy :uses :names :unexpanded) (add (id a) op (id b))
          :call (add (id a) :calls (id b))
          :return (add (id a) :returns (id b))
          :function (do (add (id a) :function true) (add (id a) :matters true) (add (id a) :label (id b)))

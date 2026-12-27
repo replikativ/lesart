@@ -160,7 +160,7 @@ A project knows rules that no general tool does: "the time is an argument", "onl
               "legacy.db/quote" {:cleans "sql"}}
  :parameters {:forbidden-dependency {:layers [["shop.core" "shop.web"]]}}
  :outside    #{:params :body}       ; what somebody sent, if this is no Ring request
- :platform   :cljs                  ; what to read of .cljc files
+ :platform   :cljs                  ; what to read of .cljc files, :clj without this
  :without    [:misspelled-key]}
 ```
 
@@ -168,7 +168,7 @@ An entry of `:library` can have
 
 | key | says |
 |---|---|
-| `:danger` | `[[kind argument how] …]`: what must not come from outside. The argument is its number, or `:all`. `how` is `:first` for the first element of a vector there, `:each` for any, and `:inside` for what is anywhere in it |
+| `:danger` | `[[kind argument how] …]`: what must not come from outside. The argument is its number, or `:all`. `how` is `:first` for the first element of a vector there, `:each` for any, and `:inside` for what is anywhere in vectors and sequences, but not in maps |
 | `:cleans` | the kind of harm that the result can no longer do, or `:all` |
 | `:effect` | `[:io :blocks]`: what it does besides giving a value, `:output`, `:io`, `:state` or `:blocks` |
 | `:lazy` | `[0]`: the arguments that its result reads later |

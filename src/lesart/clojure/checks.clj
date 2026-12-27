@@ -226,7 +226,8 @@
                            (#{'or-join 'not-join} head) (run! check! (rest more))
                            (not (contains? known head))
                            (throw (ex-info (str "There is no rule " head ", but " (str/join ", " (sort known))) {:query query :rule head}))))))]
-    (run! check! (when (vector? query) (take-while (complement keyword?) (rest (drop-while #(not= :where %) query)))))))
+    (run! check! (when (vector? query) (take-while (complement keyword?) (rest (drop-while #(not= :where %) query)))))
+    (run! check! (mapcat rest rules))))
 
 (defn- rows-of [q db {:keys [query] :as check} parameters]
   (require-rules! query (into rules (:rules check)))
@@ -285,15 +286,16 @@
       (let [rows (map #(zipmap names %) rows)
             ;; From a call to the functions it runs, and from these to their calls.
             after (by-first (q '[:find ?a ?b :in $ % :where (or-join [?a ?b] (sure-target ?a ?b) (and [_ :site/target ?a] [?b :within ?a]))] db rules))
-            nearest (for [[{:keys [site]} rows] (group-by #(dissoc % :at :effect) rows)
-                          :let [before (came-from after [site])
-                                ways (keep (fn [row] (when-let [way (way-to before (:at row))] [way row])) rows)]
-                          found (if (seq ways)
-                                  ;; Always the same one of those that are equally near.
-                                  (let [[way row] (first (sort-by (juxt (comp count first) (comp :at second) (comp :effect second)) ways))] [(assoc row :way way)])
-                                  rows)]
-                      found)
-            place (places q db (into #{} (mapcat :way) nearest))
+            ;; For each call its ways to the nearest places, or all rows that no way leads to.
+            near (for [[{:keys [site]} rows] (group-by #(dissoc % :at :effect) rows)
+                       :let [before (came-from after [site])
+                             ways (keep (fn [row] (when-let [way (way-to before (:at row))] (assoc row :way way))) rows)
+                             least (when (seq ways) (apply min (map (comp count :way) ways)))]
+                       found (if least [(filter #(= least (count (:way %))) ways)] (map vector rows))]
+                   found)
+            place (places q db (into #{} (mapcat #(mapcat :way %)) near))
+            ;; Of those that are equally near always the same one, whatever the order of the files.
+            nearest (map (fn [rows] (first (sort-by (juxt (comp str :effect) (comp pr-str (juxt :code :path :line) place :at)) rows))) near)
             names (conj names :way)]
         (->> nearest
              (map (fn [row] (update row :way #(vec (dedupe (keep (fn [e] (let [p (place e)] (when (:line p) p))) %))))))
@@ -301,7 +303,7 @@
              (described q db names)
              ;; A function can be there more than once, for each that calls it.
              (group-by #(if (seq (:way %)) (dissoc % :way :at :effect) %))
-             (map (fn [[_ same]] (first (sort-by (comp count :way) same))))
+             (map (fn [[_ same]] (first (sort-by (juxt (comp count :way) (comp str :effect)) same))))
              (map #(if (seq (:way %)) % (dissoc % :way)))
              (sort-by (juxt :path :line :code)))))))
 
@@ -460,6 +462,12 @@
                    :parks (boolean? v)))
                x)))
 
+(def ^:private parameter-values
+  "What the `checks` here take."
+  {:layers [#(and (sequential? %) (every? (fn [pair] (and (sequential? pair) (= 2 (count pair)) (every? string? pair))) %))
+            "a vector of pairs of beginnings of names, as [\"app.core\" \"app.web\"]"]
+   :namespaces [string? "the beginning of names, as \"app\""]})
+
 (defn project
   "What a project says about its checks, from the text of a file in EDN. All is optional:
 
@@ -500,6 +508,10 @@
         (wrong (str "The check " n " has unknown " (str/join ", " unknown)) {:check n}))
       (when-let [missing (seq (remove (set (keys (:parameters check))) in))]
         (wrong (str "The check " n " needs :parameters for its examples: " (str/join ", " missing)) {:check n})))
+    (doseq [[n given] parameters, [k value] given
+            :let [[right? what] (when (contains? checks n) (parameter-values k))]
+            :when (and right? (not (right? value)))]
+      (wrong (str "The parameter " k " of " n " is " what) {:check n :parameter k}))
     (when-let [unknown (seq (remove (-> (set (keys checks)) (into (keys own)) (into others)) (concat without (keys parameters))))]
       (wrong (str "There are no checks " (str/join ", " unknown)) {:checks (vec unknown)}))
     {:own (or own {}) :without (set without)
