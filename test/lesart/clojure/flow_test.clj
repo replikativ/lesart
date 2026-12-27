@@ -117,6 +117,7 @@
   (is (not (reaches? "(db/run! nil (db/quoted x))")))
   (is (not (reaches? "(when (re-matches #\"[a-z]+\" x) (db/run! nil x))")))
   (is (reaches? "(when-not (re-matches #\"[a-z]+\" x) (db/run! nil x))"))
+  (is (not (reaches? "(when (re-matches #\"[a-z]+\" (or x \"\")) (db/run! nil x))")))
   (is (not (reaches? "(when (#{\"a\" \"b\"} x) (db/run! nil x))")))
   (is (not (reaches? "(when-not (contains? #{\"a\"} x) (throw (ex-info \"no\" {})))" "(db/run! nil x)")))
   (is (not (reaches? "(case x \"a\" (db/run! nil x) nil)")))

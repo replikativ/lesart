@@ -220,7 +220,9 @@
         (= "and" n) (if held? (reduce #(where %1 %2 true) env (rest test)) env)
         (= "or" n) (if held? env (reduce #(where %1 %2 false) env (rest test)))
         (not held?) env
-        (= "re-matches" n) (if (false? (narrow? env a)) env (harmless env b))
+        (= "re-matches" n) (if (false? (narrow? env a)) env
+                               ;; Also `(re-matches #"…" (or x ""))`, `(str x)`.
+                               (harmless env (if (and (seq? b) (#{"or" "str"} (head-name b)) (every? constant? (nnext b))) (second b) b)))
         (= "contains?" n) (harmless env b)
         (= "=" n) (cond more env (constant? a) (harmless env b) (constant? b) (harmless env a) :else env)
         (lets-nothing-through n) (harmless env a)

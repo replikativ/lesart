@@ -1,1 +1,2 @@
-{"resources": [{"glob": "lesart/parsers/Parsers.meta"}]}
+{"resources": [{"glob": "lesart/parsers/Parsers.meta"},
+               {"glob": "lesart/python/models/**"}]}
