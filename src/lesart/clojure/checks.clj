@@ -438,7 +438,7 @@
 (defn- wrong [text data] (throw (ex-info text data)))
 
 (defn- one-form [text]
-  (with-open [in (java.io.PushbackReader. (java.io.StringReader. text))]
+  (with-open [in (java.io.PushbackReader. (java.io.StringReader. (or text "")))]
     (let [form (edn/read {:eof {}} in)]
       (when-not (= ::end (edn/read {:eof ::end} in)) (wrong "There is more after the map" {}))
       form)))

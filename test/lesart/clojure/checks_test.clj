@@ -249,7 +249,7 @@
                 "{:parameters {:forbidden-dependency 1}}" "{:without 1}" "{:checks [1]}" "{} {:checks 5}" "[]"
                 "{:checks {:effect-in-swap {:about \"x\" :query [:find ?code :where [?code :name _]] :reports \"(ns a)\" :passes \"\"}}}"]]
     (is (thrown? clojure.lang.ExceptionInfo (checks/project text)) text))
-  (is (= checks/checks (:checks (checks/project "; nothing yet")) (:checks (checks/project ""))))
+  (is (= checks/checks (:checks (checks/project "; nothing yet")) (:checks (checks/project "")) (:checks (checks/project nil))))
   (is (= {:library {"a/b" {:danger [["sql" 1]] :effect [:io]}} :outside #{:q}} (:options (checks/project "{:library {\"a/b\" {:danger [[\"sql\" 1]] :effect [:io]}} :outside #{:q}}")))))
 
 (deftest a-rule-that-is-not-there
