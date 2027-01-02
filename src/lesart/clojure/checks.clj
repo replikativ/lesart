@@ -358,14 +358,25 @@
        sort
        (mapv #(zipmap [:path :line :message] %))))
 
+(defn- first-id
+  "The id that the database gives the first entity: 1 in Datahike 0.8, and much more in 0.9."
+  [{:keys [q db-with empty]}]
+  (q '[:find ?e . :where [?e :name "first"]] (db-with empty [[:db/add -1 :name "first"]])))
+
 (defn- triples
   "What is added in `transaction`, once each, and the last value of what has only one.
-  New entities, which have a text instead of a number, get the numbers after `last-id`."
-  [transaction last-id]
-  (let [many? (into #{} (keep (fn [[a {:db/keys [cardinality]}]] (when (= :db.cardinality/many cardinality) a))) rules/schema)
-        ones (HashMap.) manies (HashSet.) ids (HashMap.)]
-    (doseq [[_ e a v] transaction
-            :let [e (if (string? e) (or (.get ids e) (let [id (+ last-id 1 (.size ids))] (.put ids e id) id)) e)]]
+  Entities that `rules/transaction` counts down from -1 are counted up from `first-id`,
+  and those that have a text instead of a number come after them."
+  [transaction first-id]
+  (let [with (fn [k v] (into #{} (keep (fn [[a entry]] (when (= v (k entry)) a))) rules/schema))
+        many? (with :db/cardinality :db.cardinality/many)
+        ref? (with :db/valueType :db.type/ref)
+        last-id (- first-id 1 (transduce (comp (map second) (remove string?)) min 0 transaction))
+        ones (HashMap.) manies (HashSet.) ids (HashMap.)
+        id (fn [e] (cond (string? e) (or (.get ids e) (let [id (+ last-id 1 (.size ids))] (.put ids e id) id))
+                         (neg? e) (- first-id 1 e)
+                         :else e))]
+    (doseq [[_ e a v] transaction :let [e (id e) v (if (ref? a) (id v) v)]]
       (if (many? a) (.add manies [e a v]) (.put ones [e a] v)))
     (concat manies (map (fn [[[e a] v]] [e a v]) ones))))
 
@@ -380,11 +391,11 @@
   cannot take all memory, see `lesart.clojure.rules/analysis` and `light?`."
   [{:keys [db-with empty load] :as api} opts files]
   (let [transaction (rules/transaction opts (flow/program opts files))
-        last-id (transduce (map second) max 0 transaction)
-        db (if load (load (triples transaction last-id)) (db-with empty transaction))
+        first-id (when load (first-id api))
+        db (if load (load (triples transaction first-id)) (db-with empty transaction))
         found (rules/analysis api db)]
     ;; To make the database again is much faster than to add as much as it has.
-    (if load (load (triples (concat transaction found) last-id)) (db-with db found))))
+    (if load (load (triples (concat transaction found) first-id)) (db-with db found))))
 
 (def ^:private facts-to-ask-for
   #{:path :line :uses :code/calls :private :entry :in :names :effect :site/target :within :region :load/field :writes
