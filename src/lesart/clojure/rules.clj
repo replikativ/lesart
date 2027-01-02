@@ -259,8 +259,8 @@
   ([{:keys [outside]} facts]
    (let [ids (volatile! {}) made (volatile! 0) out (volatile! (transient []))
          add (fn [e a v] (vswap! out conj! [:db/add e a v]))
-         id (fn [name] (or (@ids name) (let [n (vswap! made inc)] (vswap! ids assoc name n) (add n :name name) n)))
-         row (fn [& avs] (let [e (vswap! made inc)] (doseq [[a v] (partition 2 avs)] (add e a v))))
+         id (fn [name] (or (@ids name) (let [n (vswap! made dec)] (vswap! ids assoc name n) (add n :name name) n)))
+         row (fn [& avs] (let [e (vswap! made dec)] (doseq [[a v] (partition 2 avs)] (add e a v))))
          kind-name #(str "~" (name %))
          kinds (into (sorted-set) (concat (when (some #(= :source (first %)) facts) kinds) (keep (fn [[op a b]] (case op (:sink :danger) (name a) nil)) facts)))
          methods (into #{} (keep (fn [[op a]] (when (= :method op) a))) facts)

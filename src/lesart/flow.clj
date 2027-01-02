@@ -243,9 +243,9 @@
   "The facts as data for an empty database with `schema`."
   [facts]
   (let [prefixes (volatile! []) ids (volatile! {}) made (volatile! 0) out (volatile! (transient []))
-        id (fn [name] (or (@ids name) (let [n (vswap! made inc)] (vswap! ids assoc name n) (vswap! out conj! [:db/add n :name name]) n)))
+        id (fn [name] (or (@ids name) (let [n (vswap! made dec)] (vswap! ids assoc name n) (vswap! out conj! [:db/add n :name name]) n)))
         add (fn [e a v] (vswap! out conj! [:db/add e a v]))
-        row (fn [& avs] (let [e (vswap! made inc)] (doseq [[a v] (partition 2 avs)] (add e a v)) e))]
+        row (fn [& avs] (let [e (vswap! made dec)] (doseq [[a v] (partition 2 avs)] (add e a v)) e))]
     (doseq [m container-methods, [a v] (dissoc m :name)] (add (id (:name m)) a (if (#{:calls-keyword :falls-back} a) (id v) v)))
     (doseq [m container-methods] (id (:name m)))
     (when (some #(#{:source :sink} (first %)) facts)
